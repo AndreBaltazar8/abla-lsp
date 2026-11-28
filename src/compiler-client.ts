@@ -67,6 +67,7 @@ export class CompilerClient {
   #stopping = false;
   #sourceRevision: string | undefined;
   #missingImports = false;
+  #format = false;
   readonly #sources = new Map<string, { readonly uri: string; readonly map: Utf8OffsetMap }>();
   // graph-v2 `since`: the last answer held (normalized), the revision and the fields it was asked with, and whether the compiler offers it.
   #since = false;
@@ -83,6 +84,7 @@ export class CompilerClient {
     this.#stopping = false;
     this.#sourceRevision = undefined;
     this.#missingImports = false;
+    this.#format = false;
     this.#sources.clear();
     this.#since = false; this.#held.clear(); this.#heldRevision = undefined; this.#heldFields = undefined;
     const environment = { ...process.env, ...this.#options.environment };
@@ -121,6 +123,7 @@ export class CompilerClient {
     const initialized = await this.request<CompilerInitializeResult>("initialize", params);
     this.#since = params.analysisMode === "graph-v2" && initialized.capabilities.includes("analysis-since-v1");
     this.#missingImports = initialized.capabilities.includes("analysis-missing-imports-v1");
+    this.#format = initialized.capabilities.includes("format-v1");
     return initialized;
   }
 
@@ -262,6 +265,21 @@ export class CompilerClient {
     );
     if (edit === null || revision !== this.#sourceRevision) return null;
     return { ...edit, offset: this.#source(uri).map.offset(edit.offset) };
+  }
+
+  /** Whether the compiler formats documents (format-v1): `ablac fmt`'s formatter. */
+  get formats(): boolean {
+    return this.#format;
+  }
+
+  /**
+   * `text` laid out by `ablac fmt`'s formatter at `width` columns, or null when the compiler does not offer format-v1.
+   * Text that does not parse is refused: the promise rejects with a CompilerProtocolError whose code is format_refused.
+   */
+  async format(text: string, width: number, signal?: AbortSignal): Promise<string | null> {
+    if (!this.#format) return null;
+    const result = await this.request<{ readonly text: string; readonly changed: boolean }>("format", { text, width }, signal);
+    return result.text;
   }
 
   async validate(

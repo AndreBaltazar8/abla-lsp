@@ -137,6 +137,7 @@ export type CompilerMethod =
   | "analyze"
   | "query/missingImports"
   | "refactor/validate"
+  | "format"
   | CompilerQueryMethod
   | "shutdown";
 

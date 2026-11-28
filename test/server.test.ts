@@ -4,7 +4,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 interface RpcMessage {
   readonly jsonrpc: "2.0";
@@ -792,4 +792,64 @@ test("the editor's own compiler (ABLA_COMPILER, as the VS Code extension passes 
   const deadline = Date.now() + 10_000;
   while (!(await startedWithAnalyze(canary)) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
   assert.ok(await startedWithAnalyze(canary), "the checkout's own build/ablac ran");
+});
+
+// Format Document asks the compiler (format-v1) for `ablac fmt`'s layout at the configured width; text the compiler refuses
+// because it does not parse is left as it is; without a compiler that formats, only trailing whitespace goes.
+async function formattingClient(context: TestContext, compilerArguments: readonly string[]): Promise<LspClient> {
+  const client = new LspClient([path.resolve("test/fixtures/fake-ablac.mjs"), ...compilerArguments]);
+  context.after(async () => client.stop().catch(() => undefined));
+  await client.request("initialize", {
+    processId: process.pid,
+    rootUri: null,
+    capabilities: {},
+    initializationOptions: {
+      format: { width: 72 },
+      compiler: { enabled: true, path: process.execPath },
+    },
+  });
+  client.notify("initialized", {});
+  return client;
+}
+
+async function openDocument(client: LspClient, uri: string, text: string): Promise<void> {
+  const published = client.waitForNotification(
+    "textDocument/publishDiagnostics",
+    (params) => (params as { uri?: string }).uri === uri,
+  );
+  client.notify("textDocument/didOpen", { textDocument: { uri, languageId: "abla", version: 1, text } });
+  await published;
+}
+
+/** Format Document's edits, asked again until the compiler (which starts in the background) has answered, for up to 20 s. */
+async function compilerFormatting(client: LspClient, uri: string): Promise<Array<{ range: { start: { line: number; character: number } }; newText: string }>> {
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    const formatted = await client.request("textDocument/formatting", { textDocument: { uri }, options: { tabSize: 4, insertSpaces: true } });
+    const edits = formatted.result as Array<{ range: { start: { line: number; character: number } }; newText: string }>;
+    if (edits.some((edit) => edit.newText.includes("// width")) || Date.now() > deadline) return edits;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+test("Format Document uses the compiler's formatter and leaves text it refuses alone", async (context) => {
+  const client = await formattingClient(context, ["--format"]);
+  const uri = "file:///workspace/format.ab";
+  await openDocument(client, uri, "fun  main:  int = 0\n");
+  const edits = await compilerFormatting(client, uri);
+  assert.equal(edits.length, 1);
+  assert.deepEqual(edits[0]?.range.start, { line: 0, character: 0 });
+  assert.equal(edits[0]?.newText, "fun main: int = 0\n// width 72\n");
+
+  client.notify("textDocument/didChange", { textDocument: { uri, version: 2 }, contentChanges: [{ text: "fun broken(: int = 1   \n" }] });
+  const refused = await client.request("textDocument/formatting", { textDocument: { uri }, options: { tabSize: 4, insertSpaces: true } });
+  assert.deepEqual(refused.result, [], "text that does not parse is not formatted, not even its whitespace");
+});
+
+test("Format Document without a compiler formatter trims trailing whitespace only", async (context) => {
+  const client = await formattingClient(context, []);
+  const uri = "file:///workspace/plain.ab";
+  await openDocument(client, uri, "fun  main: int = 0   \n\n\n");
+  const formatted = await client.request("textDocument/formatting", { textDocument: { uri }, options: { tabSize: 4, insertSpaces: true } });
+  assert.deepEqual((formatted.result as Array<{ newText: string }>).map((edit) => edit.newText), ["fun  main: int = 0\n"]);
 });

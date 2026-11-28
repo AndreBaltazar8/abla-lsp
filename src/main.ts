@@ -55,6 +55,7 @@ import {
   callContext,
   foldingRanges,
   formatDocument,
+  replaceDocument,
   organizeImports,
   signatureMarkdown,
   symbolSignature,
@@ -128,9 +129,13 @@ let shuttingDown = false;
 let clientPreviewsEdits = false;
 /** Show `: T` after a local, loop variable or lambda parameter whose type the compiler inferred (initializationOptions.inlayHints.types, default on). */
 let typeInlayHints = true;
+/** The width `ablac fmt` lays code out to (initializationOptions.format.width, 40 to 240, default 100). */
+let formatWidth = 100;
 
 interface InitializationOptions {
   readonly inlayHints?: { readonly types?: boolean };
+  /** Format Document: the column width the compiler's formatter lays code out to. */
+  readonly format?: { readonly width?: number };
   readonly compiler?: {
     readonly enabled?: boolean;
     readonly path?: string;
@@ -354,6 +359,8 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
   const workspaceEdits = params.capabilities.workspace?.workspaceEdit;
   clientPreviewsEdits = workspaceEdits?.documentChanges === true && workspaceEdits.changeAnnotationSupport !== undefined;
   typeInlayHints = initialization?.inlayHints?.types ?? true;
+  const width = initialization?.format?.width;
+  formatWidth = typeof width === "number" && Number.isInteger(width) && width >= 40 && width <= 240 ? width : 100;
   const configured = initialization?.compiler;
   // The compiler runs `analyze --stdio` and nothing else: other arguments in the initialization options (which an editor may take
   // from the project's own settings) could make it build or run the project. A test's fake compiler gets its arguments from the
@@ -1161,9 +1168,29 @@ connection.languages.inlayHint.on(async (params) => {
   return hints;
 });
 
-connection.onDocumentFormatting((params) => {
+// Format Document: `ablac fmt`'s layout, from the compiler (format-v1). Text that does not parse is left as it is (the
+// compiler refuses it rather than format a part); without a compiler that formats, only trailing whitespace goes.
+connection.onDocumentFormatting(async (params) => {
   const analysis = index.document(params.textDocument.uri);
-  return analysis === undefined ? [] : formatDocument(analysis.text);
+  if (analysis === undefined) return [];
+  const client = compiler;
+  if (client?.formats === true) {
+    try {
+      const formatted = await client.format(analysis.text, formatWidth);
+      if (formatted !== null) {
+        // The document may have changed while the compiler formatted it: an edit for the old text would be wrong.
+        if (index.document(params.textDocument.uri)?.text !== analysis.text) return [];
+        return replaceDocument(analysis.text, formatted);
+      }
+    } catch (error) {
+      if (error instanceof CompilerProtocolError && error.code === "format_refused") {
+        connection.console.info(`Abla: not formatted: ${error.message}`);
+        return [];
+      }
+      connection.console.warn(`Abla: the compiler could not format the document, only whitespace is trimmed: ${String(error)}`);
+    }
+  }
+  return formatDocument(analysis.text);
 });
 
 function editDistance(left: string, right: string): number {

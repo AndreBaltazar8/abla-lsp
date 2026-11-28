@@ -346,13 +346,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     initializationOptions: () => ({
       inlayHints: { types: vscode.workspace.getConfiguration("abla").get<boolean>("inlayHints.types", true) },
       compiler: { enabled: compilerEnabled, jsonConstruction: vscode.workspace.getConfiguration("abla").get<boolean>("compiler.jsonConstruction", false), regexConstruction: vscode.workspace.getConfiguration("abla").get<boolean>("compiler.regexConstruction", false) },
+      format: { width: vscode.workspace.getConfiguration("abla").get<number>("format.width", 100) },
     }),
     synchronize: { configurationSection: "abla", fileEvents },
   };
   client = new LanguageClient("abla", "Abla Language Server", serverOptions, clientOptions);
   registerDebugging(context);
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
-    if (event.affectsConfiguration("abla.compiler.jsonConstruction") || event.affectsConfiguration("abla.compiler.regexConstruction") || event.affectsConfiguration("abla.inlayHints.types")) {
+    if (event.affectsConfiguration("abla.compiler.jsonConstruction") || event.affectsConfiguration("abla.compiler.regexConstruction") || event.affectsConfiguration("abla.inlayHints.types") || event.affectsConfiguration("abla.format.width")) {
       void client?.restart();
     }
   }));

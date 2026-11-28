@@ -5,6 +5,8 @@ let unusedLocals = false;
 let unusedParameters = false;
 let unusedDeclarations = false;
 const cancelled = new Set();
+// `--format`: offer format-v1, whose layout here collapses runs of spaces and notes the width it was asked for.
+const formats = process.argv.includes("--format");
 const documents = new Map();
 const input = createInterface({ input: process.stdin });
 
@@ -26,7 +28,7 @@ input.on("line", (line) => {
     respond(message.id, {
       compilerVersion: "0.2.11-test",
       protocolVersion: 1,
-      capabilities: ["overlays", "refactor-validation"],
+      capabilities: formats ? ["overlays", "refactor-validation", "format-v1"] : ["overlays", "refactor-validation"],
     });
     return;
   }
@@ -180,6 +182,16 @@ input.on("line", (line) => {
   if (message.method === "document/close") {
     documents.delete(message.params.uri);
     respond(message.id, null);
+    return;
+  }
+  if (message.method === "format") {
+    const text = message.params.text;
+    if (text.includes("(:")) {
+      process.stdout.write(`${JSON.stringify({ schema: 1, id: message.id, error: { code: "format_refused", message: "input has syntax errors: E_PARSE" } })}\n`);
+      return;
+    }
+    const formatted = `${text.replace(/ {2,}/g, " ")}// width ${message.params.width}\n`;
+    respond(message.id, { text: formatted, changed: formatted !== text });
     return;
   }
   if (message.method === "refactor/validate") {

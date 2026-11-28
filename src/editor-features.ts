@@ -248,12 +248,18 @@ export function foldingRanges(text: string): FoldingRange[] {
   );
 }
 
+/** The whitespace-only pass, for when the compiler cannot format: trailing blanks and final blank lines go. */
 export function formatDocument(text: string): TextEdit[] {
   const formatted = `${text
     .split(/\r?\n/)
     .map((line) => line.replace(/[\t ]+$/u, ""))
     .join("\n")
     .replace(/\n*$/u, "")}\n`;
+  return replaceDocument(text, formatted);
+}
+
+/** One edit that replaces all of `text` with `formatted`, or none when they are equal. */
+export function replaceDocument(text: string, formatted: string): TextEdit[] {
   if (formatted === text) return [];
   const positions = new PositionMap(text);
   return [{

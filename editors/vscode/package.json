@@ -320,6 +320,13 @@
           "default": false,
           "description": "Suggest $regex (checked during the build) for regexCompile calls with a literal pattern, with an edit where it is exact. Requires a compiler with --warn-regex-construction."
         },
+        "abla.format.width": {
+          "type": "integer",
+          "default": 100,
+          "minimum": 40,
+          "maximum": 240,
+          "description": "The column width Format Document lays Abla code out to, as `ablac fmt --width` (needs a compiler with format-v1; without one, Format Document only trims trailing whitespace, and code that does not parse is left as it is)."
+        },
         "abla.inlayHints.types": {
           "type": "boolean",
           "default": true,

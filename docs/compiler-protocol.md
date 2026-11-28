@@ -19,6 +19,10 @@ The initial methods are:
 - `refactor/validate`: declare optional `createdDocuments`, apply proposed
   offset edits to an isolated overlay, reanalyze, and verify named invariants
   without creating or mutating files on disk;
+- `format` (capability `format-v1`): lay out `text`, or the open document
+  `uri`, with `ablac fmt`'s formatter at `width` (40 to 240, default 100), and
+  return `{ text, changed }`; text that does not parse is refused with
+  `format_refused`, never formatted in part;
 - `shutdown`: release compiler state and terminate cleanly.
 
 Offsets in this private protocol are UTF-8 byte offsets because they point into
