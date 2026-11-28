@@ -28,6 +28,9 @@ export interface CompilerGraphMetadata {
   readonly pending?: readonly CompilerPendingDiagnostic[];
   readonly issues?: readonly { readonly code: string; readonly message: string }[];
   readonly fields?: readonly CompilerAnalysisField[];
+  /** Work the compiler leaves to an analyze with nothing changed (e.g. "outside-types": an open file the entry does not
+   *  import, typed on its own). A client that ignores it gets that file's parse errors only. */
+  readonly deferred?: readonly string[];
 }
 export interface CompilerWorkspaceSnapshot extends CompilerGraphMetadata {
   readonly revision: string;

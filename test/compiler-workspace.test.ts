@@ -21,10 +21,14 @@ class FakeTransport {
   analyses: CompilerAnalyzeParams[] = [];
   beforeAnalyze: (() => Promise<void>) | undefined;
   beforeHover: (() => Promise<void>) | undefined;
+  /** How many more answers say `deferred`. */
+  defer = 0;
   async analyze(params: CompilerAnalyzeParams): Promise<CompilerWorkspaceSnapshot> {
     this.analyses.push(params); await this.beforeAnalyze?.();
     const partial = params.fields !== undefined;
+    const deferring = this.defer > 0; if (deferring) this.defer -= 1;
     return { revision: `${this.revision}`, analysisMode: "graph-v1", complete: true, pending: [],
+      ...(deferring ? { deferred: ["outside-types"] } : {}),
       ...(partial ? { fields: params.fields } : {}),
       documents: [{ uri, version: this.revision, text: this.text, symbols: [], diagnostics: [], occurrences: [], ...(partial ? { occurrencesAvailable: false } : {}) }] };
   }
@@ -55,6 +59,36 @@ test("worker coalesces edits behind one analysis and never accepts the obsolete 
     assert.equal(fake.analyses[2]?.fields, undefined);
     await workspace.ensure(); assert.equal(fake.analyses.length, 3);
   } finally { workspace.dispose(); }
+});
+const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+test("an answer that defers work gets one more analyze once edits stop", async () => {
+  const fake = new FakeTransport(); fake.defer = 1;
+  const accepted: string[] = [];
+  const workspace = new CompilerWorkspace(fake, { roots: [], capabilities, accept: (s) => accepted.push(s.revision), deferredDelay: 10 });
+  try {
+    await workspace.ensure(uri); assert.equal(fake.analyses.length, 1);
+    await settle(60);
+    assert.equal(fake.analyses.length, 2, "the deferred work was asked for");
+    assert.deepEqual(accepted, ["0", "0"]);
+    await settle(60);
+    assert.equal(fake.analyses.length, 2, "an answer that defers nothing is not followed");
+  } finally { workspace.dispose(); }
+});
+test("an edit before the quiet period ends cancels the follow-up; its own answer may defer again", async () => {
+  const fake = new FakeTransport(); fake.defer = 2;
+  const workspace = new CompilerWorkspace(fake, { roots: [], capabilities, accept: () => undefined, deferredDelay: 40 });
+  try {
+    await workspace.ensure(uri);
+    await workspace.update("change", { uri, version: 1, text: "fun main: int = 1\n" }); await workspace.ensure(uri);
+    assert.equal(fake.analyses.length, 2);
+    await settle(150);
+    assert.equal(fake.analyses.length, 3, "one follow-up, for the edit, none for the obsolete answer");
+  } finally { workspace.dispose(); }
+});
+test("a compiler that never defers (an old one) gets no extra analyses", async () => {
+  const fake = new FakeTransport();
+  const workspace = new CompilerWorkspace(fake, { roots: [], capabilities, accept: () => undefined, deferredDelay: 10 });
+  try { await workspace.ensure(uri); await settle(60); assert.equal(fake.analyses.length, 1); } finally { workspace.dispose(); }
 });
 test("worker refreshes once on a stale disk revision", async () => {
   const fake = new FakeTransport();

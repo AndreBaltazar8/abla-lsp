@@ -80,14 +80,20 @@ export class CompilerWorkspace {
   #background: Promise<unknown> | undefined;
   #dirty = false;
   #disposed = false;
+  #deferredTimer: ReturnType<typeof setTimeout> | undefined;
+  #deferredEpoch = -1;
+  readonly #deferredDelay: number;
 
   constructor(client: Transport, options: {
     readonly roots: readonly string[]; readonly capabilities: readonly string[];
     readonly accept: (snapshot: CompilerWorkspaceSnapshot) => void;
     readonly log?: (message: string) => void;
     readonly entry?: string;
+    /** How long an answer that defers work waits, without edits, for the analyze that does it (ms). */
+    readonly deferredDelay?: number;
   }) {
     this.#entry = options.entry;
+    this.#deferredDelay = options.deferredDelay ?? 500;
     this.#client = client; this.#roots = options.roots; this.#accept = options.accept;
     this.#log = options.log ?? (() => undefined);
     this.graph = options.capabilities.includes("module-graph-analysis-v1");
@@ -107,7 +113,11 @@ export class CompilerWorkspace {
     return query.call(this.#client, method, params, signal);
   }
   get generation(): number { return this.#epoch; }
-  dispose(): void { this.#disposed = true; this.#epoch += 1; if (this.#timer !== undefined) clearTimeout(this.#timer); }
+  dispose(): void {
+    this.#disposed = true; this.#epoch += 1;
+    if (this.#timer !== undefined) clearTimeout(this.#timer);
+    if (this.#deferredTimer !== undefined) clearTimeout(this.#deferredTimer);
+  }
   #serial<Value>(operation: () => Promise<Value>): Promise<Value> {
     const next = this.#tail.then(() => {
       if (this.#disposed) throw new Error("compiler workspace is closed");
@@ -162,7 +172,22 @@ export class CompilerWorkspace {
     if (this.#disposed || epoch !== this.#epoch) return undefined;
     this.#scope = scope; this.#snapshotEpoch = epoch; this.#snapshot = result;
     this.#accept(result);
+    this.#followDeferred(result, epoch);
     return result;
+  }
+
+  /** The compiler left work to an analyze with nothing changed (`deferred`): one more analyze after a quiet period, once per
+   *  epoch. An edit before then cancels it; the edit's own answer may defer again. */
+  #followDeferred(result: CompilerWorkspaceSnapshot, epoch: number): void {
+    if (result.deferred === undefined || result.deferred.length === 0 || this.#deferredEpoch === epoch) return;
+    this.#deferredEpoch = epoch;
+    if (this.#deferredTimer !== undefined) clearTimeout(this.#deferredTimer);
+    this.#deferredTimer = setTimeout(() => {
+      this.#deferredTimer = undefined;
+      if (this.#disposed || epoch !== this.#epoch) return;
+      this.ensure(this.#latestUri, false, true)
+        .catch((error: unknown) => { if (!(error instanceof SupersededAnalysis) && !this.#disposed) this.#log(String(error)); });
+    }, this.#deferredDelay);
   }
 
   async ensure(uri?: string, occurrences = false, force = false): Promise<CompilerWorkspaceSnapshot> {
