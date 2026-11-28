@@ -31,6 +31,16 @@ by LSP clients. Snapshot symbol ids are canonical and stable while declaration
 identity is unchanged; request-local handles are never sent across this
 boundary.
 
+A diagnostic may carry `related`, its second places: an array of
+`{ message, uri, range }`, where `range` is in the UTF-8 offsets of the
+document `uri` names (often the same document, sometimes another one, such as
+the module that declares a duplicated name first or the standard library
+declaration that only trusted code may use). `abla-lsp` sends them as LSP
+`relatedInformation` to clients that advertise
+`textDocument.publishDiagnostics.relatedInformation`, and as `note:` lines under
+the message to other clients. A place in a document the snapshot has no text
+for is left out.
+
 `createdDocuments` is an additive request field containing `{ uri, text }`
 objects. A created URI must not already exist in the analyzed overlay. Edits to
 unknown URIs remain invalid unless the URI is declared in this array. This lets

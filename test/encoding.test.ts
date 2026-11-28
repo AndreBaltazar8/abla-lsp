@@ -62,3 +62,22 @@ test("projections retain graph metadata and explicitly mark missing occurrences"
   assert.equal(result.documents[0]?.occurrencesAvailable, false);
   assert.deepEqual(result.documents[0]?.occurrences, []);
 });
+
+test("normalizes a diagnostic's related places in their own documents and leaves out one without text", () => {
+  const snapshot = normalizeCompilerSnapshot({
+    revision: "1",
+    documents: [
+      { uri: "file:///main.ab", version: 1, text: "é fun main: int = 1\n", symbols: [], occurrences: [],
+        diagnostics: [{ code: "E_SEMANTIC", message: "duplicate", range: { start: 3, end: 6 }, related: [
+          { message: "here", uri: "file:///main.ab", range: { start: 3, end: 6 } },
+          { message: "there", uri: "file:///other.ab", range: { start: 6, end: 10 } },
+          { message: "nowhere", uri: "file:///missing.ab", range: { start: 0, end: 1 } },
+        ] }] },
+      { uri: "file:///other.ab", version: 1, text: "😀 fun other: int = 2\n", symbols: [], occurrences: [], diagnostics: [] },
+    ],
+  });
+  assert.deepEqual(snapshot.documents[0]?.diagnostics[0]?.related, [
+    { message: "here", uri: "file:///main.ab", range: { start: 2, end: 5 } },
+    { message: "there", uri: "file:///other.ab", range: { start: 4, end: 8 } },
+  ]);
+});

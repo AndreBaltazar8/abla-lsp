@@ -278,6 +278,40 @@ test("stdio server initializes and serves symbols and rename", async () => {
   await client.stop();
 });
 
+// A diagnostic's second places (analyze `related`): relatedInformation for a client that shows it, in the document's UTF-16
+// positions; the notes under the message for one that doesn't. A place in a document the answer has no text for is left out.
+for (const shows of [true, false]) test(`compiler related places: ${shows ? "relatedInformation" : "notes in the message"}`, async (context) => {
+  const client = new LspClient([path.resolve("test/fixtures/fake-ablac.mjs")]);
+  context.after(async () => client.stop().catch(() => undefined));
+  await client.request("initialize", {
+    processId: process.pid,
+    rootUri: null,
+    capabilities: shows ? { textDocument: { publishDiagnostics: { relatedInformation: true } } } : {},
+    initializationOptions: { compiler: { enabled: true, path: process.execPath } },
+  });
+  client.notify("initialized", {});
+  const uri = "file:///workspace/twice.ab";
+  type Published = { uri: string; diagnostics: Array<{ code?: string; message: string; range: unknown;
+    relatedInformation?: Array<{ location: { uri: string; range: unknown }; message: string }> }> };
+  const waiting = client.waitForNotification("textDocument/publishDiagnostics", (params) =>
+    (params as Published).uri === uri && (params as Published).diagnostics.some((diagnostic) => diagnostic.message.includes("symbol.duplicate")));
+  const source = "// café 😀\nfun twice(): int = 1\nfun twice(): int = 2\nfun main: int = twice()\n";
+  client.notify("textDocument/didOpen", { textDocument: { uri, languageId: "abla", version: 1, text: source } });
+  const published = await waiting as Published;
+  const duplicate = published.diagnostics.find((diagnostic) => diagnostic.message.includes("symbol.duplicate"));
+  assert.deepEqual(duplicate?.range, { start: { line: 2, character: 0 }, end: { line: 2, character: 9 } });
+  if (shows) {
+    assert.deepEqual(duplicate?.relatedInformation, [{
+      location: { uri, range: { start: { line: 1, character: 0 }, end: { line: 1, character: 9 } } },
+      message: "`twice` is first declared here",
+    }]);
+    assert.equal(duplicate?.message, "error[E_SEMANTIC]: symbol.duplicate:twice");
+  } else {
+    assert.equal(duplicate?.relatedInformation, undefined);
+    assert.equal(duplicate?.message, "error[E_SEMANTIC]: symbol.duplicate:twice\nnote: `twice` is first declared here (twice.ab:2:1)");
+  }
+});
+
 test("compiler snapshots drive type definitions", async (context) => {
   const client = new LspClient([path.resolve("test/fixtures/fake-ablac.mjs")]);
   context.after(async () => client.stop().catch(() => undefined));
@@ -708,6 +742,53 @@ test("a real compiler's four unused warnings are greyed out and each has a worki
   }, 180_000);
   client.notify("textDocument/didChange", { textDocument: { uri, version: 2 }, contentChanges: [{ text: fixed }] });
   await clean;
+});
+
+// A real compiler's related places: a duplicate across modules points to the imported module's declaration, in that
+// document's positions, and a duplicate local to the first one.
+test("a real compiler's ambiguous import carries relatedInformation to both declarations", {
+  skip: realCompiler === undefined ? "set ABLA_COMPILER_GRAPH to a current ablac" : false,
+  timeout: 240_000,
+}, async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-lsp-related-"));
+  context.after(async () => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, "abla.toml"), 'name = "related"\nentry = "main.ab"\n');
+  const other = path.join(root, "other.ab");
+  await fs.writeFile(other, "// é\nfun shared(): int = 1\n");
+  const again = path.join(root, "again.ab");
+  await fs.writeFile(again, "fun shared(): int = 2\n");
+  const main = path.join(root, "main.ab");
+  const text = 'import "other.ab"\nimport "again.ab"\n\nfun main: int = shared()\n';
+  await fs.writeFile(main, text);
+  const uri = pathToFileURL(main).href;
+  const client = new LspClient();
+  context.after(async () => client.stop().catch(() => undefined));
+  await client.request("initialize", {
+    processId: process.pid,
+    rootUri: pathToFileURL(root).href,
+    workspaceFolders: [{ uri: pathToFileURL(root).href, name: "related" }],
+    capabilities: { textDocument: { publishDiagnostics: { relatedInformation: true } } },
+    initializationOptions: { compiler: { enabled: true, path: realCompiler } },
+  });
+  client.notify("initialized", {});
+  type Related = { location: { uri: string; range: { start: { line: number; character: number } } }; message: string };
+  type Published = { uri: string; diagnostics: Array<{ message: string; relatedInformation?: Related[] }> };
+  const waiting = client.waitForNotification("textDocument/publishDiagnostics", (params) => {
+    const published = params as Published;
+    return published.uri === uri && published.diagnostics.some((diagnostic) => diagnostic.message.includes("is exposed by both"));
+  }, 180_000);
+  client.notify("textDocument/didOpen", { textDocument: { uri, languageId: "abla", version: 1, text } });
+  const published = await waiting as Published;
+  const places = published.diagnostics.flatMap((diagnostic) => diagnostic.relatedInformation ?? []);
+  // A compiler before ablac 0.2.80 reports the ambiguity with no `related` places.
+  if (places.length === 0) { context.skip("compiler without related places"); return; }
+  // other.ab's first line has an é, so its place is on the second line (the compiler's UTF-8 offset 6, read in other.ab).
+  const first = places.find((place) => /^`shared` is declared in `[^`]*other\.ab` here$/.test(place.message));
+  assert.equal(first?.location.uri, pathToFileURL(other).href);
+  assert.deepEqual(first?.location.range.start, { line: 1, character: 0 });
+  const second = places.find((place) => /^`shared` is declared in `[^`]*again\.ab` here$/.test(place.message));
+  assert.equal(second?.location.uri, pathToFileURL(again).href);
+  assert.deepEqual(second?.location.range.start, { line: 0, character: 0 });
 });
 
 // ED3 (#1139 editor review): initialization options can come from a project's own editor settings in an editor without a trust

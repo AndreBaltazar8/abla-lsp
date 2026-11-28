@@ -66,7 +66,7 @@ import {
   namedArgumentIndex,
   type CallContext,
 } from "./editor-features.js";
-import type { AblaSymbol, DocumentAnalysis } from "./model.js";
+import type { AblaDiagnostic, AblaSymbol, DocumentAnalysis } from "./model.js";
 import { implementationsOf, subtypesOf, supertypeIds } from "./hierarchy.js";
 import { dataFixes, diagnosticData, diagnosticMessage } from "./diagnostics.js";
 import { WorkspaceIndex, type EditResult, type RenameRequest } from "./index.js";
@@ -127,6 +127,8 @@ let compilerRestartAttempt = 0;
 let shuttingDown = false;
 /** The client shows edits with annotations that need confirmation for review (LSP 3.16 change annotations). */
 let clientPreviewsEdits = false;
+/** Whether the client shows a diagnostic's relatedInformation; one that doesn't gets the compiler's notes in the message. */
+let clientRelatedInformation = false;
 /** Show `: T` after a local, loop variable or lambda parameter whose type the compiler inferred (initializationOptions.inlayHints.types, default on). */
 let typeInlayHints = true;
 /** The width `ablac fmt` lays code out to (initializationOptions.format.width, 40 to 240, default 100). */
@@ -337,20 +339,47 @@ function callHierarchyItem(symbol: AblaSymbol): CallHierarchyItem | undefined {
   };
 }
 
+/** A diagnostic's second places as LSP locations: each in its own document's positions (this one's, or another the compiler
+ *  analyzed); one whose document's text isn't held is left out. */
+function relatedLocations(diagnostic: AblaDiagnostic, analysis: DocumentAnalysis, positions: PositionMap): { readonly location: Location; readonly message: string }[] {
+  return (diagnostic.related ?? []).flatMap((place) => {
+    const same = compilerUriKey(place.uri) === compilerUriKey(analysis.uri);
+    const text = same ? analysis.text : (index.document(place.uri)?.text ??
+      compilerSnapshot?.documents.find((document) => compilerUriKey(document.uri) === compilerUriKey(place.uri))?.text);
+    if (text === undefined) return [];
+    return [{ location: Location.create(same ? analysis.uri : place.uri, (same ? positions : new PositionMap(text)).range(place.range)), message: place.message }];
+  });
+}
+
+/** The message a client without relatedInformation shows: the notes under it, with the place of each. */
+function messageWithNotes(message: string, related: readonly { readonly location: Location; readonly message: string }[]): string {
+  if (related.length === 0) return message;
+  const notes = related.map(({ location, message: note }) => {
+    let place = location.uri;
+    try { if (place.startsWith("file:")) place = path.basename(fileURLToPath(place)); } catch { /* the uri as it is */ }
+    return `note: ${note} (${place}:${location.range.start.line + 1}:${location.range.start.character + 1})`;
+  });
+  return `${message}\n${notes.join("\n")}`;
+}
+
 function publishDiagnostics(analysis: DocumentAnalysis, pending: readonly CompilerPendingDiagnostic[] = []): void {
   const positions = new PositionMap(analysis.text);
   connection.sendDiagnostics({
     uri: analysis.uri,
     version: analysis.version,
-    diagnostics: [...analysis.diagnostics.map((diagnostic) => ({
-      severity: diagnostic.severity === "warning" ? DiagnosticSeverity.Warning : DiagnosticSeverity.Error,
-      ...(diagnostic.tags?.includes("unnecessary") ? { tags: [DiagnosticTag.Unnecessary] } : {}),
-      source: analysis.authority === "compiler" ? "ablac" : "abla-syntax",
-      code: diagnostic.code,
-      message: diagnosticMessage(diagnostic),
-      range: positions.range(diagnostic.range),
-      ...(diagnosticData(diagnostic, positions) === undefined ? {} : { data: diagnosticData(diagnostic, positions) }),
-    })), ...pending.map((site) => ({
+    diagnostics: [...analysis.diagnostics.map((diagnostic) => {
+      const related = relatedLocations(diagnostic, analysis, positions);
+      return {
+        severity: diagnostic.severity === "warning" ? DiagnosticSeverity.Warning : DiagnosticSeverity.Error,
+        ...(diagnostic.tags?.includes("unnecessary") ? { tags: [DiagnosticTag.Unnecessary] } : {}),
+        source: analysis.authority === "compiler" ? "ablac" : "abla-syntax",
+        code: diagnostic.code,
+        message: clientRelatedInformation ? diagnosticMessage(diagnostic) : messageWithNotes(diagnosticMessage(diagnostic), related),
+        range: positions.range(diagnostic.range),
+        ...(clientRelatedInformation && related.length > 0 ? { relatedInformation: related } : {}),
+        ...(diagnosticData(diagnostic, positions) === undefined ? {} : { data: diagnosticData(diagnostic, positions) }),
+      };
+    }), ...pending.map((site) => ({
       severity: DiagnosticSeverity.Information, source: "ablac", code: site.code,
       message: site.message, range: positions.range(site.range),
     }))],
@@ -361,6 +390,7 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
   const initialization = params.initializationOptions as InitializationOptions | undefined;
   const workspaceEdits = params.capabilities.workspace?.workspaceEdit;
   clientPreviewsEdits = workspaceEdits?.documentChanges === true && workspaceEdits.changeAnnotationSupport !== undefined;
+  clientRelatedInformation = params.capabilities.textDocument?.publishDiagnostics?.relatedInformation === true;
   typeInlayHints = initialization?.inlayHints?.types ?? true;
   const width = initialization?.format?.width;
   formatWidth = typeof width === "number" && Number.isInteger(width) && width >= 40 && width <= 240 ? width : 100;

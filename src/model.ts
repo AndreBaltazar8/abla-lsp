@@ -51,6 +51,14 @@ export interface AblaFix {
   readonly edits: readonly { readonly range: OffsetRange; readonly newText: string }[];
 }
 
+/** A second place a diagnostic points to (analyze `related`): where a name is first declared, the declaration a trusted-only
+ *  use is about, what a borrow comes from. It can be in another document. */
+export interface AblaRelated {
+  readonly message: string;
+  readonly uri: string;
+  readonly range: OffsetRange;
+}
+
 export interface AblaDiagnostic {
   readonly code: string;
   readonly message: string;
@@ -63,6 +71,8 @@ export interface AblaDiagnostic {
   readonly tags?: readonly string[];
   /** The edits that fix it, when the compiler has them (a did-you-mean, a missing import). */
   readonly fixes?: readonly AblaFix[];
+  /** Its second places, when the compiler gives some. */
+  readonly related?: readonly AblaRelated[];
 }
 
 /** An import of a document as the compiler resolved it: as written, the module it names, its alias ("" for none). */

@@ -158,6 +158,16 @@ input.on("line", (line) => {
                 range: { start: document.text.indexOf("usesIo"), end: document.text.indexOf("usesIo") + 6 },
                 help: ["`usesIo` is declared in abla/io; add `import \"abla/io\"`"],
                 fixes: [{ title: "Add import \"abla/io\"", kind: "import", edits: [{ range: { start: 0, end: 0 }, newText: "import \"abla/io\"\n" }] }],
+              }] : []), ...(document.text.indexOf("fun twice") >= 0 && document.text.indexOf("fun twice", document.text.indexOf("fun twice") + 1) >= 0 ? [{
+                // A duplicate: its first declaration in this document (after a multi-byte character: the range is UTF-8) and a
+                // second place in a document the answer has no text for, which the editor leaves out.
+                code: "E_SEMANTIC", message: "error[E_SEMANTIC]: symbol.duplicate:twice",
+                range: { start: Buffer.byteLength(document.text.slice(0, document.text.lastIndexOf("fun twice"))), end: Buffer.byteLength(document.text.slice(0, document.text.lastIndexOf("fun twice"))) + 9 },
+                related: [
+                  { message: "`twice` is first declared here", uri: document.uri,
+                    range: { start: Buffer.byteLength(document.text.slice(0, document.text.indexOf("fun twice"))), end: Buffer.byteLength(document.text.slice(0, document.text.indexOf("fun twice"))) + 9 } },
+                  { message: "not in the answer", uri: "file:///nowhere/else.ab", range: { start: 0, end: 1 } },
+                ],
               }] : []), misspelled >= 0 ? {
                 code: "E_SEMANTIC", message: "unknown name buidl",
                 range: { start: misspelled, end: misspelled + 5 },

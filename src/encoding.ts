@@ -86,6 +86,13 @@ export function normalizeCompilerSnapshot(
               edits: fix.edits.map((edit) => ({ ...edit, range: offsets.range(edit.range) })),
             })),
           }),
+          // A second place in a document the answer has no text for can't be placed in UTF-16: it is left out.
+          ...(diagnostic.related === undefined ? {} : {
+            related: diagnostic.related.flatMap((place) => {
+              const map = compilerUriKey(place.uri) === compilerUriKey(document.uri) ? offsets : maps.get(compilerUriKey(place.uri));
+              return map === undefined ? [] : [{ ...place, range: map.range(place.range) }];
+            }),
+          }),
         })),
       };
     }),
