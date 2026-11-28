@@ -10,7 +10,7 @@ import type { AblaSymbol } from "./model.js";
 import { compilerUriKey, Utf8OffsetMap } from "./encoding.js";
 
 type Transport = Pick<CompilerClient, "analyze" | "open" | "change" | "close" | "definition" | "hover" | "references"> &
-  Partial<Pick<CompilerClient, "hierarchy">>;
+  Partial<Pick<CompilerClient, "hierarchy" | "resolve">>;
 export type PositionValue = AblaSymbol | CompilerHover | readonly CompilerLocation[] | readonly AblaSymbol[] | null;
 export class SupersededAnalysis extends Error {
   constructor() { super("analysis was superseded by an edit or project switch"); }
@@ -62,6 +62,8 @@ export class CompilerWorkspace {
   readonly projected: boolean;
   /** graph-v2: ids are names, not offsets, and analyses are incremental (analysis-since-v1). */
   readonly stableIds: boolean;
+  /** analysis-resolve-v1: a symbol's documentation, signature and module on request (completionItem/resolve). */
+  readonly resolvable: boolean;
   readonly #client: Transport;
   readonly #roots: readonly string[];
   readonly #accept: (snapshot: CompilerWorkspaceSnapshot) => void;
@@ -102,6 +104,21 @@ export class CompilerWorkspace {
     this.hierarchy = this.queries && options.capabilities.includes("analysis-hierarchy-v1");
     this.projected = this.graph && options.capabilities.includes("analysis-fields-v1");
     this.stableIds = this.graph && options.capabilities.includes("stable-declaration-ids-v1");
+    this.resolvable = this.graph && options.capabilities.includes("analysis-resolve-v1") && client.resolve !== undefined;
+  }
+
+  /** The symbol `id` names, with its documentation, at the revision the editor holds; null when the compiler cannot resolve
+   *  (no capability, an id it no longer has, or a revision that moved on: the editor's list is then stale anyway). */
+  async resolve(id: string): Promise<AblaSymbol | null> {
+    const resolve = this.#client.resolve?.bind(this.#client);
+    if (!this.resolvable || resolve === undefined) return null;
+    const revision = this.#snapshot?.revision;
+    try {
+      return (await this.#serial(() => resolve({ id, ...(revision === undefined ? {} : { revision }) }))).value;
+    } catch (error) {
+      if (error instanceof CompilerProtocolError && error.code === "stale_revision") return null;
+      throw error;
+    }
   }
 
   get snapshot(): CompilerWorkspaceSnapshot | undefined { return this.#snapshot; }

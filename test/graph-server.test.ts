@@ -161,16 +161,53 @@ test('real graph LSP documentation: completion carries local and stdlib doc comm
  for(const [name,doc] of [['decorate','Decorate a display label.'],['roundEven','Round half to even']] as const){
   const reply=await f.server.request('textDocument/completion',f.params(f.text.indexOf(name+'(')+3));
   assert.equal(reply.error,undefined);
-  const item=(reply.result as CompletionItem[]).find(item=>item.label===name);
-  assert.ok(item,'missing completion '+name);
+  const listed=(reply.result as CompletionItem[]).find(item=>item.label===name);
+  assert.ok(listed,'missing completion '+name);
+  // A compiler that resolves (analysis-resolve-v1) leaves the documentation and signature to completionItem/resolve.
+  const item:CompletionItem=listed.data===undefined?listed:(await f.server.request('completionItem/resolve',listed)).result as CompletionItem;
+  if(listed.data!==undefined)assert.equal(listed.documentation,undefined,'a resolving list carries no documentation');
   assert.ok((JSON.stringify(item.documentation)??'').includes(doc),JSON.stringify(item));
   assert.ok(item.detail?.startsWith('fun '+name+'('),JSON.stringify(item));
   if(name==='roundEven')assert.equal((reply.result as CompletionItem[]).filter(item=>item.label===name).length,2,'both f32 and f64 overloads remain available');
  }
  const qualified=await f.server.request('textDocument/completion',f.params(f.text.indexOf('other.decorate(')+'other.dec'.length));
  assert.equal(qualified.error,undefined);
- const imported=(qualified.result as CompletionItem[]).find(item=>item.label==='decorate');
+ const importedItem=(qualified.result as CompletionItem[]).find(item=>item.label==='decorate');
+ assert.ok(importedItem,'missing qualified completion');
+ const imported:CompletionItem=importedItem.data===undefined?importedItem:(await f.server.request('completionItem/resolve',importedItem)).result as CompletionItem;
  assert.match(JSON.stringify(imported?.documentation)??'',/A different decoration/);
+});
+
+test('real graph LSP completion: an imported package\'s exports, resolved with their module',{
+ skip:real===undefined?'set ABLA_COMPILER_GRAPH':false,timeout:60000,
+},async context=>{
+ const f=await fixture();context.after(async()=>{await fs.rm(f.root,{recursive:true,force:true});});
+ const rev='1'.repeat(40),digest='2'.repeat(40);
+ const text='import "package/pkg"\n\nfun main: int = pkgValue()\n';
+ await fs.writeFile(f.file,text);
+ await fs.writeFile(path.join(f.root,'abla.lock'),`version = 2\n\n[[package]]\nname = "pkg"\nprovider = "git"\nidentity = "git:/nowhere"\nsource = "/nowhere"\nselector-kind = "branch"\nselector = "main"\nrevision = "${rev}"\ndigest = "${digest}"\nentry = "pkg.ab"\n`);
+ await fs.mkdir(path.join(f.root,'vendor/pkg'),{recursive:true});
+ await fs.writeFile(path.join(f.root,'vendor/pkg/.abla-revision'),rev);
+ await fs.writeFile(path.join(f.root,'vendor/pkg/.abla-digest'),digest);
+ await fs.writeFile(path.join(f.root,'vendor/pkg/pkg.ab'),'/** The package value. */\nfun pkgValue: int = 1\n');
+ // Probe the compiler on its own: one that does not send imports is skipped, not failed.
+ const compiler=new CompilerClient({executable:real??'ablac'});
+ let imports=false;
+ try{
+  await compiler.start({workspaceRoots:[f.root],clientName:'package-completion-test',clientVersion:'0',analysisMode:'graph-v2'});
+  imports=(await compiler.analyze({fields:['symbols']})).documents.some(doc=>doc.uri===f.uri&&doc.imports!==undefined);
+ }finally{await compiler.stop();}
+ if(!imports){context.skip('compiler does not send imports');return;}
+ const server=new Server();context.after(async()=>{await server.stop().catch(()=>undefined);});
+ await server.start(f.root,{path:real??'ablac'});
+ server.notify('textDocument/didOpen',{textDocument:{uri:f.uri,languageId:'abla',version:1,text}});
+ const reply=await server.request('textDocument/completion',{textDocument:{uri:f.uri},position:new PositionMap(text).position(text.indexOf('pkgValue(')+3)});
+ assert.equal(reply.error,undefined);
+ const listed=(reply.result as CompletionItem[]).find(item=>item.label==='pkgValue');
+ assert.ok(listed,'the package export is not completed: '+JSON.stringify((reply.result as CompletionItem[]).map(item=>item.label)));
+ const item:CompletionItem=listed.data===undefined?listed:(await server.request('completionItem/resolve',listed)).result as CompletionItem;
+ assert.match(JSON.stringify(item.documentation)??'',/The package value\./);
+ assert.match(JSON.stringify(item.documentation)??'',/pkg\/pkg\.ab/,'the item names its module');
 });
 
 test('real graph LSP documentation: signature help uses call identity and parameter comments',{

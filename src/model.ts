@@ -65,6 +65,13 @@ export interface AblaDiagnostic {
   readonly fixes?: readonly AblaFix[];
 }
 
+/** An import of a document as the compiler resolved it: as written, the module it names, its alias ("" for none). */
+export interface AblaImport {
+  readonly source: string;
+  readonly uri: string;
+  readonly alias: string;
+}
+
 export interface DocumentAnalysis {
   readonly authority: AnalysisAuthority;
   readonly occurrencesAvailable?: boolean;
@@ -76,6 +83,8 @@ export interface DocumentAnalysis {
   readonly symbols: readonly AblaSymbol[];
   readonly occurrences: readonly AblaOccurrence[];
   readonly diagnostics: readonly AblaDiagnostic[];
+  /** The compiler's resolved imports (packages and aliases included), when it sends them. */
+  readonly imports?: readonly AblaImport[];
 }
 
 export interface Analyzer {

@@ -14,6 +14,7 @@ import {
   type CompilerInitializeResult,
   type CompilerMethod,
   type CompilerRequest,
+  type CompilerResolveParams,
   type CompilerResponse,
   type CompilerValidateEditParams,
   type CompilerValidateEditResult,
@@ -207,6 +208,15 @@ export class CompilerClient {
     const result = await this.request<CompilerQueryResult<AblaSymbol | null>>("query/definition", params, signal);
     this.#checkQueryRevision(params, result.revision);
     return this.#queryResult(params, result, result.value === null ? null : this.#symbol(result.value));
+  }
+
+  /** query/resolve: one symbol by id with its documentation, signature (detail) and module (uri), for completionItem/resolve. */
+  async resolve(params: CompilerResolveParams, signal?: AbortSignal): Promise<CompilerQueryResult<AblaSymbol | null>> {
+    const result = await this.request<CompilerQueryResult<AblaSymbol | null>>("query/resolve", params, signal);
+    if (params.revision !== undefined && result.revision !== params.revision) {
+      throw new CompilerProtocolError("stale_revision", "resolve revision is stale");
+    }
+    return { ...result, value: result.value === null ? null : this.#symbol(result.value) };
   }
 
   async hover(params: CompilerPositionParams, signal?: AbortSignal): Promise<CompilerQueryResult<CompilerHover | null>> {

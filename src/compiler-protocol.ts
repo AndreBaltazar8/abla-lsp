@@ -1,4 +1,4 @@
-import type { AblaDiagnostic, AblaOccurrence, AblaSymbol, OffsetRange } from "./model.js";
+import type { AblaDiagnostic, AblaImport, AblaOccurrence, AblaSymbol, OffsetRange } from "./model.js";
 
 export const compilerProtocolVersion = 1 as const;
 
@@ -9,6 +9,7 @@ export interface CompilerDocumentSnapshot {
   readonly symbols: readonly AblaSymbol[];
   readonly occurrences: readonly AblaOccurrence[];
   readonly diagnostics: readonly AblaDiagnostic[];
+  readonly imports?: readonly AblaImport[];
   readonly occurrencesAvailable?: boolean;
   readonly symbolsAvailable?: boolean;
   readonly diagnosticsAvailable?: boolean;
@@ -54,6 +55,11 @@ export interface CompilerWireSnapshot extends Omit<CompilerWorkspaceSnapshot, "d
 }
 export type CompilerHierarchyMethod = "query/supertypes" | "query/subtypes" | "query/implementations";
 export type CompilerQueryMethod = "query/definition" | "query/hover" | "query/references" | CompilerHierarchyMethod;
+/** query/resolve (analysis-resolve-v1): one symbol by id, with its documentation. */
+export interface CompilerResolveParams {
+  readonly id: string;
+  readonly revision?: string;
+}
 export interface CompilerPositionParams {
   readonly uri: string;
   readonly offset: number;
@@ -141,6 +147,7 @@ export type CompilerMethod =
   | "query/missingImports"
   | "refactor/validate"
   | "format"
+  | "query/resolve"
   | CompilerQueryMethod
   | "shutdown";
 

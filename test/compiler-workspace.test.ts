@@ -6,6 +6,7 @@ import { CompilerClient, CompilerProtocolError } from "../src/compiler-client.js
 import { CompilerWorkspace, SupersededAnalysis } from "../src/compiler-workspace.js";
 import type { CompilerAnalyzeParams, CompilerDocumentParams, CompilerPositionParams, CompilerWorkspaceSnapshot } from "../src/compiler-protocol.js";
 import { WorkspaceIndex } from "../src/index.js";
+import type { AblaSymbol } from "../src/model.js";
 import { AdvancedRefactors } from "../src/refactors.js";
 import { SyntaxAnalyzer } from "../src/source.js";
 const uri = pathToFileURL(path.resolve("/workspace/main.ab")).href;
@@ -89,6 +90,37 @@ test("a compiler that never defers (an old one) gets no extra analyses", async (
   const fake = new FakeTransport();
   const workspace = new CompilerWorkspace(fake, { roots: [], capabilities, accept: () => undefined, deferredDelay: 10 });
   try { await workspace.ensure(uri); await settle(60); assert.equal(fake.analyses.length, 1); } finally { workspace.dispose(); }
+});
+test("resolve asks the compiler only when it advertises analysis-resolve-v1, and a stale revision gives null", async () => {
+  const symbol: AblaSymbol = { id: "abla:/workspace/main.ab#main()", name: "main", kind: "function", uri, range: { start: 0, end: 4 },
+    selectionRange: { start: 4, end: 8 }, detail: "fun main: int", topLevel: true, documentation: "The entry." };
+  const calls: unknown[] = [];
+  let stale = false;
+  const fake = Object.assign(new FakeTransport(), {
+    async resolve(params: { id: string; revision?: string }) {
+      calls.push(params);
+      if (stale) throw new CompilerProtocolError("stale_revision", "moved on");
+      return { revision: params.revision ?? "0", complete: true, pending: [], value: params.id === symbol.id ? symbol : null };
+    },
+  });
+  const plain = new CompilerWorkspace(fake, { roots: [], capabilities, accept: () => undefined });
+  const resolving = new CompilerWorkspace(fake, { roots: [], capabilities: [...capabilities, "analysis-resolve-v1"], accept: () => undefined });
+  try {
+    assert.equal(plain.resolvable, false);
+    assert.equal(await plain.resolve(symbol.id), null);
+    assert.equal(calls.length, 0, "a compiler without the capability is never asked");
+    assert.equal(resolving.resolvable, true);
+    await resolving.ensure(uri);
+    assert.equal((await resolving.resolve(symbol.id))?.documentation, "The entry.");
+    assert.deepEqual(calls[0], { id: symbol.id, revision: "0" }, "the revision the editor holds is sent");
+    assert.equal(await resolving.resolve("abla:/nowhere#none()"), null);
+    stale = true;
+    assert.equal(await resolving.resolve(symbol.id), null, "a stale revision resolves to nothing");
+  } finally { plain.dispose(); resolving.dispose(); }
+});
+test("a transport without resolve is not resolvable whatever the capabilities", () => {
+  const workspace = new CompilerWorkspace(new FakeTransport(), { roots: [], capabilities: [...capabilities, "analysis-resolve-v1"], accept: () => undefined });
+  try { assert.equal(workspace.resolvable, false); } finally { workspace.dispose(); }
 });
 test("worker refreshes once on a stale disk revision", async () => {
   const fake = new FakeTransport();

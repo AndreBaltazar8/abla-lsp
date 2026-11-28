@@ -207,6 +207,9 @@ const sourceImports = /^\s*(?:export\s+)?import\s+(?:contract\s+)?"([^"\r\n]+)"(
 
 /** Resolve only documents the compiler has already loaded, including its stdlib module layout. */
 function importedDocument(analysis: DocumentAnalysis, requested: string): DocumentAnalysis | undefined {
+  // The compiler's resolution first: it knows packages (`import "package/name"`) and the manifest's remaps.
+  const resolved = analysis.imports?.find((entry) => entry.source === requested);
+  if (resolved !== undefined) return index.document(resolved.uri);
   try {
     if (requested.startsWith("abla/")) {
       const matches = index.documents().filter((document) =>
@@ -402,7 +405,7 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
       referencesProvider: true,
       documentHighlightProvider: true,
       hoverProvider: true,
-      completionProvider: { triggerCharacters: ["."] },
+      completionProvider: { triggerCharacters: ["."], resolveProvider: true },
       signatureHelpProvider: { triggerCharacters: ["(", ","], retriggerCharacters: [")", ":", "="] },
       semanticTokensProvider: {
         legend: {
@@ -593,6 +596,7 @@ function acceptCompilerSnapshot(snapshot: CompilerWorkspaceSnapshot): void {
       authority: "compiler", uri: document.uri, version: document.version, text: document.text,
       symbols: document.symbols, occurrences: retained ? previous.occurrences : document.occurrences,
       diagnostics: document.diagnostics,
+      ...(document.imports === undefined ? {} : { imports: document.imports }),
       ...(document.occurrencesAvailable === false && !retained ? { occurrencesAvailable: false } : {}),
       ...(snapshot.complete === undefined ? {} : { analysisComplete: snapshot.complete }),
       ...(snapshot.analysisMode === "graph-v1" || snapshot.analysisMode === "graph-v2" ? { writable: ownedSource(document.uri, workspaceRoots) } : {}),
@@ -976,6 +980,12 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
   const items = new Map<string, CompletionItem>();
   for (const symbol of completionSymbols(analysis, offset, begin)) {
     if (prefix !== "" && !symbol.name.toLocaleLowerCase().startsWith(prefix)) continue;
+    // A compiler that resolves (analysis-resolve-v1) gives the documentation, signature and module of the selected item only
+    // (completionItem/resolve): the list carries the id.
+    if (compilerWorkspace?.resolvable === true && analysis.authority === "compiler") {
+      items.set(symbol.id, { label: symbol.name, kind: completionKind(symbol), sortText: `0-${symbol.name}`, data: { id: symbol.id } });
+      continue;
+    }
     const resolved = index.symbolById(symbol.id);
     items.set(symbol.id, {
       label: symbol.name,
@@ -999,6 +1009,36 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
   }
   return [...items.values()].slice(0, 250);
 });
+
+connection.onCompletionResolve(async (item): Promise<CompletionItem> => {
+  const id = (item.data as { readonly id?: unknown } | undefined)?.id;
+  if (typeof id !== "string" || compilerWorkspace?.resolvable !== true) return item;
+  let symbol: AblaSymbol | null = null;
+  try { symbol = await compilerWorkspace.resolve(id); } catch { return item; }
+  if (symbol === null) return item;
+  const owner = index.document(symbol.uri);
+  const module = owner === undefined ? symbol.uri : displayModule(symbol.uri);
+  const documentation = [symbol.documentation ?? "", `*${module}*`].filter((part) => part !== "").join("\n\n");
+  return {
+    ...item,
+    detail: owner === undefined ? symbol.detail : symbolSignature(owner, symbol),
+    documentation: { kind: "markdown", value: documentation },
+  };
+});
+
+/** A module's name for an editor: the path from its stdlib or package root when it has one, else its file name. */
+function displayModule(uri: string): string {
+  try {
+    const file = new URL(uri).pathname;
+    const stdlib = file.lastIndexOf("/stdlib/");
+    if (stdlib >= 0) return file.slice(stdlib + "/stdlib/".length).replace(/\/entry\.ab$/, "");
+    const vendor = file.lastIndexOf("/vendor/");
+    if (vendor >= 0) return file.slice(vendor + "/vendor/".length);
+    return file.slice(file.lastIndexOf("/") + 1);
+  } catch {
+    return uri;
+  }
+}
 
 connection.onSignatureHelp(async (params) => {
   if (!(await ensureCompilerFacts(params.textDocument.uri))) return null;
