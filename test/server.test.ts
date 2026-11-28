@@ -853,3 +853,48 @@ test("Format Document without a compiler formatter trims trailing whitespace onl
   const formatted = await client.request("textDocument/formatting", { textDocument: { uri }, options: { tabSize: 4, insertSpaces: true } });
   assert.deepEqual((formatted.result as Array<{ newText: string }>).map((edit) => edit.newText), ["fun  main: int = 0\n"]);
 });
+
+test("with a real compiler, Format Document gives exactly what ablac fmt gives", {
+  skip: realCompiler === undefined ? "set ABLA_COMPILER_GRAPH to a current ablac with format-v1" : false,
+  timeout: 120_000,
+}, async (context) => {
+  const compilerPath = realCompiler ?? "ablac";
+  const probe = spawnSync(compilerPath, ["analyze", "--stdio"], {
+    encoding: "utf8", timeout: 30_000,
+    input: `${JSON.stringify({ schema: 1, id: 1, method: "initialize", params: { workspaceRoots: [], analysisMode: "graph-v1" } })}\n` +
+      `${JSON.stringify({ schema: 1, id: 2, method: "shutdown", params: {} })}\n`,
+  });
+  if (!probe.stdout.includes("format-v1")) {
+    context.skip("compiler does not offer format-v1");
+    return;
+  }
+  const text = "fun   add(a: int,b: int): int =   a+b\nfun main: int {\nval x =add(1,2)\nx\n}\n";
+  const expected = spawnSync(compilerPath, ["fmt", "--width", "72", "-"], { encoding: "utf8", input: text, timeout: 30_000 });
+  assert.equal(expected.status, 0, expected.stderr);
+  assert.notEqual(expected.stdout, text, "the sample needs formatting");
+
+  const client = new LspClient();
+  context.after(async () => client.stop().catch(() => undefined));
+  await client.request("initialize", {
+    processId: process.pid,
+    rootUri: null,
+    capabilities: {},
+    initializationOptions: { format: { width: 72 }, compiler: { enabled: true, path: compilerPath } },
+  });
+  client.notify("initialized", {});
+  const uri = "file:///workspace/real-format.ab";
+  await openDocument(client, uri, text);
+  const deadline = Date.now() + 60_000;
+  let newText: string | undefined;
+  while (Date.now() < deadline) {
+    const formatted = await client.request("textDocument/formatting", { textDocument: { uri }, options: { tabSize: 4, insertSpaces: true } });
+    newText = (formatted.result as Array<{ newText: string }>)[0]?.newText;
+    if (newText === expected.stdout) break;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  assert.equal(newText, expected.stdout);
+
+  client.notify("textDocument/didChange", { textDocument: { uri, version: 2 }, contentChanges: [{ text: "fun broken(: int = 1   \n" }] });
+  const refused = await client.request("textDocument/formatting", { textDocument: { uri }, options: { tabSize: 4, insertSpaces: true } });
+  assert.deepEqual(refused.result, []);
+});
