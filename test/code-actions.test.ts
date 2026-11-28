@@ -94,6 +94,73 @@ test("refactor code actions are offered at the cursor and resolve to compiler-va
   await request("shutdown", null);
 });
 
+// The editor's hints come with a file that types without errors (the compiler gives none for a file with errors).
+test("source.fixAll applies the editor hints' rewrites", {
+  skip: compiler === undefined ? "set ABLA_COMPILER to run the compiler integration gate" : false,
+  timeout: 120_000,
+}, async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-lsp-fixall-rewrite-"));
+  const text = "fun main: int {\n    var t = 0\n    t = t + 1\n    t\n}\n";
+  await fs.writeFile(path.join(root, "abla.toml"), 'name = "fixall-rewrite"\nentry = "main.ab"\n');
+  await fs.writeFile(path.join(root, "main.ab"), text);
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const uri = pathToFileURL(path.join(root, "main.ab")).href;
+  const { request, notifications } = await connect(context, root, uri, text);
+  const whole = { start: { line: 0, character: 0 }, end: { line: 5, character: 0 } };
+  type Action = { title: string; kind: string; edit?: { changes: Record<string, Array<{ newText: string }>> } };
+  type Published = { uri: string; diagnostics: Array<{ code?: string; data?: { fixes?: Array<{ kind?: string }> } }> };
+  // A compiler whose hint fixes are not of kind "rewrite" (an older one) is skipped.
+  let hint: Published["diagnostics"][number] | undefined;
+  for (let attempt = 0; attempt < 80 && hint === undefined; attempt += 1) {
+    hint = notifications.filter((n) => n.method === "textDocument/publishDiagnostics").map((n) => n.params as Published)
+      .filter((p) => p.uri === uri).flatMap((p) => p.diagnostics).find((d) => d.code === "W_COMPOUND_ASSIGNMENT");
+    if (hint === undefined) await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  assert.ok(hint, "no compound-assignment hint was published");
+  if (!(hint.data?.fixes ?? []).some((fix) => fix.kind === "rewrite")) { context.skip("compiler without rewrite fixes"); return; }
+  let all: Action[] = [];
+  for (let attempt = 0; attempt < 20 && all.length === 0; attempt += 1) {
+    const reply = await request("textDocument/codeAction", { textDocument: { uri }, range: whole, context: { diagnostics: [], only: ["source.fixAll"] } });
+    all = (reply.result ?? []) as Action[];
+    if (all.length === 0) await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  const edits = Object.values(all[0]?.edit?.changes ?? {}).flat().map((edit) => edit.newText);
+  // The rewrite's edit is `t = t +` -> `t +=`, leaving `t += 1`.
+  assert.ok(edits.includes("t +="), JSON.stringify(all));
+  await request("shutdown", null);
+});
+
+test("a ?. for a value that can be null is a quick fix, not part of fix-all", {
+  skip: compiler === undefined ? "set ABLA_COMPILER to run the compiler integration gate" : false,
+  timeout: 120_000,
+}, async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-lsp-nullable-fix-"));
+  const text = "class Box(val n: int)\nfun find(): Box? = null\nfun main: int {\n    val n = find().n\n    n ?? 0\n}\n";
+  await fs.writeFile(path.join(root, "abla.toml"), 'name = "nullable-fix"\nentry = "main.ab"\n');
+  await fs.writeFile(path.join(root, "main.ab"), text);
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const uri = pathToFileURL(path.join(root, "main.ab")).href;
+  const { request, notifications } = await connect(context, root, uri, text);
+  const whole = { start: { line: 0, character: 0 }, end: { line: 6, character: 0 } };
+  type Action = { title: string; kind: string; edit?: { changes: Record<string, Array<{ newText: string }>> } };
+  // The quick fixes are those of the diagnostics the editor sends back, as published (their fixes in `data`).
+  type Published = { uri: string; diagnostics: Array<{ data?: unknown }> };
+  let published: Published | undefined;
+  for (let attempt = 0; attempt < 80 && published === undefined; attempt += 1) {
+    published = notifications.filter((n) => n.method === "textDocument/publishDiagnostics").map((n) => n.params as Published)
+      .filter((p) => p.uri === uri && p.diagnostics.length > 0).at(-1);
+    if (published === undefined) await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  assert.ok(published, "no diagnostics were published");
+  const reply = await request("textDocument/codeAction", { textDocument: { uri }, range: whole, context: { diagnostics: published.diagnostics, only: ["quickfix"] } });
+  const quick = (reply.result ?? []) as Action[];
+  if (!quick.some((a) => a.title === "Use `?.n`")) { context.skip("compiler without the ?. fix: " + JSON.stringify(quick.map((a) => a.title))); return; }
+  const fixAll = await request("textDocument/codeAction", { textDocument: { uri }, range: whole, context: { diagnostics: [], only: ["source.fixAll"] } });
+  const edits = ((fixAll.result ?? []) as Action[]).flatMap((a) => Object.values(a.edit?.changes ?? {}).flat().map((edit) => edit.newText));
+  assert.ok(!edits.includes("?."), "fix-all applied the ?. choice");
+  await request("shutdown", null);
+});
+
 test("source.fixAll adds the missing import and removes the unused one in one compiler-validated edit", {
   skip: compiler === undefined ? "set ABLA_COMPILER to run the compiler integration gate" : false,
   timeout: 120_000,

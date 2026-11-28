@@ -7,12 +7,15 @@ const compiler = process.env.ABLA_COMPILER;
 export interface Reply { id?: number; method?: string; result?: unknown; error?: { message: string } }
 
 export type Context = { after(callback: () => unknown): void };
-export async function connect(context: Context, root: string, uri: string, text: string): Promise<{ request: (method: string, params: unknown) => Promise<Reply> }> {
+export interface Notification { method: string; params?: unknown }
+export async function connect(context: Context, root: string, uri: string, text: string): Promise<{ request: (method: string, params: unknown) => Promise<Reply>; notifications: Notification[] }> {
   const child = spawn(process.execPath, ["dist/src/main.js", "--stdio"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ABLA_COMPILER: compiler as string } });
   context.after(() => child.kill());
   let buffer = Buffer.alloc(0);
   let counter = 0;
   const waiting = new Map<number, (reply: Reply) => void>();
+  // What the server sent unasked (publishDiagnostics, logMessage), in order.
+  const notifications: Notification[] = [];
   const send = (message: object): void => {
     const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", ...message }));
     child.stdin.write(`Content-Length: ${body.length}\r\n\r\n`);
@@ -29,6 +32,7 @@ export async function connect(context: Context, root: string, uri: string, text:
       buffer = buffer.subarray(end + 4 + length);
       if (reply.method !== undefined && (reply as { id?: number }).id !== undefined) send({ id: reply.id, result: null });
       else if (reply.id !== undefined) { waiting.get(reply.id)?.(reply); waiting.delete(reply.id); }
+      else if (reply.method !== undefined) notifications.push({ method: reply.method, params: (reply as { params?: unknown }).params });
     }
   });
   const request = (method: string, params: unknown): Promise<Reply> => new Promise((resolve) => {
@@ -39,6 +43,6 @@ export async function connect(context: Context, root: string, uri: string, text:
   await request("initialize", { processId: process.pid, rootUri: pathToFileURL(root).href, capabilities: {} });
   send({ method: "initialized", params: {} });
   send({ method: "textDocument/didOpen", params: { textDocument: { uri, languageId: "abla", version: 1, text } } });
-  return { request };
+  return { request, notifications };
 }
 

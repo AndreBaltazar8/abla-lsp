@@ -1453,8 +1453,8 @@ connection.onCodeAction(async (params) => {
 
 /**
  * Every unambiguous compiler fix of the file in one edit: a diagnostic with exactly one fix of kind `import` (add the
- * missing import) or `remove` (an unused import). A did-you-mean (`replace`) and the rename/removal of unused locals
- * stay explicit choices.
+ * missing import), `remove` (an unused import) or `rewrite` (an editor hint's rewrite to the same meaning, `x = x + 1` to
+ * `x += 1`). A did-you-mean or a `?.` (`replace`) and the rename/removal of unused locals stay explicit choices.
  */
 function fixAllEdit(analysis: DocumentAnalysis): WorkspaceEdit | undefined {
   const positions = new PositionMap(analysis.text);
@@ -1463,7 +1463,7 @@ function fixAllEdit(analysis: DocumentAnalysis): WorkspaceEdit | undefined {
   for (const diagnostic of analysis.diagnostics) {
     const fixes = diagnostic.fixes ?? [];
     const fix = fixes[0];
-    if (fixes.length !== 1 || fix === undefined || (fix.kind !== "import" && fix.kind !== "remove")) continue;
+    if (fixes.length !== 1 || fix === undefined || (fix.kind !== "import" && fix.kind !== "remove" && fix.kind !== "rewrite")) continue;
     for (const edit of fix.edits) {
       // The same import wanted by several diagnostics is added once; an edit inside an earlier one is dropped.
       if (taken.some((range) => (edit.range.start === range.start && edit.range.end === range.end) || (edit.range.start < range.end && range.start < edit.range.end))) continue;
