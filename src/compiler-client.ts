@@ -24,6 +24,7 @@ import {
   type CompilerQueryResult,
   type CompilerLocation,
   type CompilerHover,
+  type CompilerHierarchyMethod,
 } from "./compiler-protocol.js";
 import { normalizeCompilerSnapshot, Utf8OffsetMap, compilerUriKey, normalizePending } from "./encoding.js";
 
@@ -213,6 +214,13 @@ export class CompilerClient {
       symbol: result.value.symbol === null ? null : this.#symbol(result.value.symbol),
     };
     return this.#queryResult(params, result, value);
+  }
+
+  /** query/supertypes, query/subtypes or query/implementations (analysis-hierarchy-v1): the compiler's symbols of the relation. */
+  async hierarchy(method: CompilerHierarchyMethod, params: CompilerPositionParams, signal?: AbortSignal): Promise<CompilerQueryResult<readonly AblaSymbol[]>> {
+    const result = await this.request<CompilerQueryResult<readonly AblaSymbol[]>>(method, params, signal);
+    this.#checkQueryRevision(params, result.revision);
+    return this.#queryResult(params, result, result.value.map((symbol) => this.#symbol(symbol)));
   }
 
   async references(params: CompilerPositionParams, signal?: AbortSignal): Promise<CompilerQueryResult<readonly CompilerLocation[]>> {

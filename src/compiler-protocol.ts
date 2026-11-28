@@ -49,7 +49,8 @@ export interface CompilerWireSnapshot extends Omit<CompilerWorkspaceSnapshot, "d
   readonly unchanged?: readonly string[];
   readonly removed?: readonly string[];
 }
-export type CompilerQueryMethod = "query/definition" | "query/hover" | "query/references";
+export type CompilerHierarchyMethod = "query/supertypes" | "query/subtypes" | "query/implementations";
+export type CompilerQueryMethod = "query/definition" | "query/hover" | "query/references" | CompilerHierarchyMethod;
 export interface CompilerPositionParams {
   readonly uri: string;
   readonly offset: number;

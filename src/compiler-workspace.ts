@@ -4,13 +4,14 @@ import { fileURLToPath } from "node:url";
 import { CompilerClient, CompilerProtocolError } from "./compiler-client.js";
 import type {
   CompilerDocumentParams, CompilerWorkspaceSnapshot, CompilerQueryMethod,
-  CompilerQueryResult, CompilerHover, CompilerLocation,
+  CompilerQueryResult, CompilerHover, CompilerLocation, CompilerPositionParams,
 } from "./compiler-protocol.js";
 import type { AblaSymbol } from "./model.js";
 import { compilerUriKey, Utf8OffsetMap } from "./encoding.js";
 
-type Transport = Pick<CompilerClient, "analyze" | "open" | "change" | "close" | "definition" | "hover" | "references">;
-export type PositionValue = AblaSymbol | CompilerHover | readonly CompilerLocation[] | null;
+type Transport = Pick<CompilerClient, "analyze" | "open" | "change" | "close" | "definition" | "hover" | "references"> &
+  Partial<Pick<CompilerClient, "hierarchy">>;
+export type PositionValue = AblaSymbol | CompilerHover | readonly CompilerLocation[] | readonly AblaSymbol[] | null;
 export class SupersededAnalysis extends Error {
   constructor() { super("analysis was superseded by an edit or project switch"); }
 }
@@ -56,6 +57,8 @@ export async function compilerScope(
 export class CompilerWorkspace {
   readonly graph: boolean;
   readonly queries: boolean;
+  /** query/supertypes, query/subtypes and query/implementations from sema's relationships (analysis-hierarchy-v1). */
+  readonly hierarchy: boolean;
   readonly projected: boolean;
   /** graph-v2: ids are names, not offsets, and analyses are incremental (analysis-since-v1). */
   readonly stableIds: boolean;
@@ -90,11 +93,19 @@ export class CompilerWorkspace {
     this.graph = options.capabilities.includes("module-graph-analysis-v1");
     if (this.graph && !options.capabilities.includes("no-eval-ct")) throw new Error("graph compiler lacks the no-evaluation capability");
     this.queries = this.graph && options.capabilities.includes("analysis-queries-v1");
+    this.hierarchy = this.queries && options.capabilities.includes("analysis-hierarchy-v1");
     this.projected = this.graph && options.capabilities.includes("analysis-fields-v1");
     this.stableIds = this.graph && options.capabilities.includes("stable-declaration-ids-v1");
   }
 
   get snapshot(): CompilerWorkspaceSnapshot | undefined { return this.#snapshot; }
+  #hierarchy(method: CompilerQueryMethod, params: CompilerPositionParams, signal?: AbortSignal) {
+    const query = this.#client.hierarchy;
+    if (query === undefined || (method !== "query/supertypes" && method !== "query/subtypes" && method !== "query/implementations")) {
+      throw new CompilerProtocolError("method_not_found", "hierarchy queries are unavailable");
+    }
+    return query.call(this.#client, method, params, signal);
+  }
   get generation(): number { return this.#epoch; }
   dispose(): void { this.#disposed = true; this.#epoch += 1; if (this.#timer !== undefined) clearTimeout(this.#timer); }
   #serial<Value>(operation: () => Promise<Value>): Promise<Value> {
@@ -165,6 +176,8 @@ export class CompilerWorkspace {
 
   async position(method: CompilerQueryMethod, uri: string, offset: number, signal?: AbortSignal): Promise<CompilerQueryResult<PositionValue> & { readonly snapshot: CompilerWorkspaceSnapshot }> {
     if (!this.queries) throw new CompilerProtocolError("method_not_found", "positional queries are unavailable");
+    const hierarchy = method === "query/supertypes" || method === "query/subtypes" || method === "query/implementations";
+    if (hierarchy && !this.hierarchy) throw new CompilerProtocolError("method_not_found", "hierarchy queries are unavailable");
     let force = false;
     const sourceState = this.#overlays.get(compilerUriKey(uri));
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -180,7 +193,8 @@ export class CompilerWorkspace {
           const params = { uri: source.uri, offset: new Utf8OffsetMap(source.text).byteOffset(offset), revision: snapshot.revision };
           const value = method === "query/definition" ? await this.#client.definition(params, signal)
             : method === "query/hover" ? await this.#client.hover(params, signal)
-              : await this.#client.references(params, signal);
+              : method === "query/references" ? await this.#client.references(params, signal)
+                : await this.#hierarchy(method, params, signal);
           if (this.#disposed || epoch !== this.#epoch || signal?.aborted || sourceState !== this.#overlays.get(compilerUriKey(uri))) throw new SupersededAnalysis();
           return { ...value, snapshot };
         });

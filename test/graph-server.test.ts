@@ -314,3 +314,29 @@ test('real graph LSP refuses to create the target of a move or an extraction out
   }
   assert.equal(await fs.readFile(f.file, 'utf8'), text);
 });
+test('implementations and the type hierarchy come from the compiler when it has analysis-hierarchy-v1',{timeout:30000},async context=>{
+ const f=await fixture();const log=path.join(f.root,'trace');const server=new Server([path.resolve('test/fixtures/fake-graph-ablac.mjs'),'hierarchy',log]);context.after(async()=>{await server.stop().catch(()=>undefined);await fs.rm(f.root,{recursive:true,force:true});});
+ await server.start(f.root,{path:process.execPath});
+ const text=`${f.text}class Impl\n`;
+ server.notify('textDocument/didOpen',{textDocument:{uri:f.uri,languageId:'abla',version:1,text}});
+ const params={textDocument:{uri:f.uri},position:{line:2,character:18}};
+ const implementation=await server.request('textDocument/implementation',params);assert.equal(implementation.error,undefined,JSON.stringify(implementation.error));
+ assert.deepEqual(implementation.result,[{uri:f.uri,range:{start:{line:3,character:6},end:{line:3,character:10}}}],'the compiler\'s answer, not a header reading');
+ // A hierarchy item asks about its own declaration: the selection's UTF-8 byte offset (the line before has é and 😀).
+ const item={name:'target',kind:12,uri:f.uri,range:{start:{line:1,character:0},end:{line:1,character:22}},selectionRange:{start:{line:1,character:4},end:{line:1,character:10}},data:{id:'x'}};
+ for(const method of ['typeHierarchy/supertypes','typeHierarchy/subtypes']){
+  const reply=await server.request(method,{item});assert.equal(reply.error,undefined,JSON.stringify(reply.error));
+  const items=reply.result as Array<{name:string;uri:string;selectionRange:{start:{line:number;character:number}}}>;
+  assert.equal(items.length,1);assert.equal(items[0]?.name,'Impl');assert.deepEqual(items[0]?.selectionRange.start,{line:3,character:6});
+ }
+ const sent=await trace(log);
+ for(const method of ['query/implementations','query/supertypes','query/subtypes'])assert.ok(sent.some(m=>m.method===method),`${method} was not asked`);
+ assert.equal(sent.find(m=>m.method==='query/supertypes')?.params.offset,18,'the item\'s position as a UTF-8 byte offset');
+});
+test('without analysis-hierarchy-v1 the server reads the headers itself and asks the compiler no hierarchy query',{timeout:30000},async context=>{
+ const f=await fixture();const log=path.join(f.root,'trace');const server=new Server([path.resolve('test/fixtures/fake-graph-ablac.mjs'),'graph',log]);context.after(async()=>{await server.stop().catch(()=>undefined);await fs.rm(f.root,{recursive:true,force:true});});
+ await server.start(f.root,{path:process.execPath});
+ server.notify('textDocument/didOpen',{textDocument:{uri:f.uri,languageId:'abla',version:1,text:`${f.text}class Impl\n`}});
+ const implementation=await server.request('textDocument/implementation',{textDocument:{uri:f.uri},position:{line:2,character:18}});assert.equal(implementation.error,undefined);
+ assert.ok(!(await trace(log)).some(m=>m.method==='query/implementations'||m.method==='query/supertypes'||m.method==='query/subtypes'));
+});

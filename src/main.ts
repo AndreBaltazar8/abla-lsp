@@ -48,7 +48,7 @@ import { TextDocument } from "vscode-languageserver-textdocument";
 import { CompilerClient, CompilerProtocolError } from "./compiler-client.js";
 import { CompilerWorkspace, SupersededAnalysis, ownedSource, compilerLocalUri } from "./compiler-workspace.js";
 import { compilerUriKey } from "./encoding.js";
-import type { CompilerWorkspaceSnapshot, CompilerPendingDiagnostic, CompilerQueryMethod, CompilerHover, CompilerLocation } from "./compiler-protocol.js";
+import type { CompilerWorkspaceSnapshot, CompilerPendingDiagnostic, CompilerQueryMethod, CompilerHierarchyMethod, CompilerHover, CompilerLocation } from "./compiler-protocol.js";
 import {
   ablaKeywords,
   callArgumentOffsets,
@@ -1498,7 +1498,33 @@ function typeHierarchyItem(symbol: AblaSymbol): TypeHierarchyItem | undefined {
   return item === undefined ? undefined : { ...item, kind: symbolKind(symbol) };
 }
 
-connection.onImplementation(async (params: TextDocumentPositionParams): Promise<Location[]> => {
+// The compiler's own relationships (analysis-hierarchy-v1: sema's conformances, extends and extension functions, across modules), or
+// undefined when it has none, so the header reading below (src/hierarchy.ts) answers instead.
+async function compilerHierarchy(method: CompilerHierarchyMethod, params: TextDocumentPositionParams, token?: CancellationToken) {
+  if (compilerWorkspace?.hierarchy !== true) return undefined;
+  const query = await compilerPosition(method, params, token);
+  if (query === undefined) return undefined;
+  return { symbols: (query.value as readonly AblaSymbol[] | null) ?? [], snapshot: query.snapshot };
+}
+
+function queryHierarchyItem(symbol: AblaSymbol, snapshot: CompilerWorkspaceSnapshot | undefined): TypeHierarchyItem | undefined {
+  const source = snapshot?.documents.find((document) => compilerUriKey(document.uri) === compilerUriKey(symbol.uri));
+  if (source === undefined) return typeHierarchyItem(symbol);
+  const positions = new PositionMap(source.text);
+  return {
+    name: symbol.name, kind: symbolKind(symbol), detail: symbol.detail, uri: source.uri,
+    range: positions.range(symbol.range), selectionRange: positions.range(symbol.selectionRange), data: { id: symbol.id },
+  };
+}
+
+// The item's own position, for a compiler query about it.
+function itemPosition(item: TypeHierarchyItem): TextDocumentPositionParams {
+  return { textDocument: { uri: item.uri }, position: item.selectionRange.start };
+}
+
+connection.onImplementation(async (params: TextDocumentPositionParams, token): Promise<Location[]> => {
+  const compiled = await compilerHierarchy("query/implementations", params, token);
+  if (compiled !== undefined) return compiled.symbols.flatMap((symbol) => queryLocation(symbol, compiled.snapshot) ?? []);
   if (!(await ensureCompilerFacts(params.textDocument.uri))) return [];
   const resolved = index.resolve(params.textDocument.uri, params.position);
   if (resolved === undefined) return [];
@@ -1520,7 +1546,9 @@ connection.languages.typeHierarchy.onPrepare(async (params) => {
   return item === undefined ? null : [item];
 });
 
-connection.languages.typeHierarchy.onSupertypes(async (params) => {
+connection.languages.typeHierarchy.onSupertypes(async (params, token) => {
+  const compiled = await compilerHierarchy("query/supertypes", itemPosition(params.item), token);
+  if (compiled !== undefined) return compiled.symbols.flatMap((symbol) => queryHierarchyItem(symbol, compiled.snapshot) ?? []);
   const id = (params.item.data as { readonly id?: string } | undefined)?.id;
   const owner = id === undefined ? undefined : index.symbolById(id);
   if (owner === undefined) return [];
@@ -1531,7 +1559,9 @@ connection.languages.typeHierarchy.onSupertypes(async (params) => {
   });
 });
 
-connection.languages.typeHierarchy.onSubtypes(async (params) => {
+connection.languages.typeHierarchy.onSubtypes(async (params, token) => {
+  const compiled = await compilerHierarchy("query/subtypes", itemPosition(params.item), token);
+  if (compiled !== undefined) return compiled.symbols.flatMap((symbol) => queryHierarchyItem(symbol, compiled.snapshot) ?? []);
   const id = (params.item.data as { readonly id?: string } | undefined)?.id;
   if (id === undefined) return [];
   return subtypesOf(index.documents(), id).flatMap((symbol) => {
