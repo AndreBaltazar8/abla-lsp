@@ -356,7 +356,8 @@ function messageWithNotes(message: string, related: readonly { readonly location
   if (related.length === 0) return message;
   const notes = related.map(({ location, message: note }) => {
     let place = location.uri;
-    try { if (place.startsWith("file:")) place = path.basename(fileURLToPath(place)); } catch { /* the uri as it is */ }
+    // The file name from the uri's own path (fileURLToPath refuses a uri without a drive letter on Windows).
+    try { if (place.startsWith("file:")) place = decodeURIComponent(new URL(place).pathname.split("/").pop() ?? place); } catch { /* the uri as it is */ }
     return `note: ${note} (${place}:${location.range.start.line + 1}:${location.range.start.character + 1})`;
   });
   return `${message}\n${notes.join("\n")}`;
