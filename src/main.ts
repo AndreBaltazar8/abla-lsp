@@ -53,6 +53,8 @@ import {
   ablaKeywords,
   enumCaseSymbols,
   enumMembers,
+  conformingArms,
+  isArmContext,
   hideGeneratedSymbols,
   shownType,
   callArgumentOffsets,
@@ -1038,13 +1040,37 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
   const offset = new PositionMap(analysis.text).offset(params.position);
   let begin = offset;
   while (begin > 0 && /[A-Za-z0-9_]/.test(analysis.text[begin - 1] ?? "")) begin -= 1;
-  if (begin > 0 && analysis.text[begin - 1] === ".") {
+  // (A member or an `is` arm needs the types of the occurrences, which a plain completion does not ask the compiler for.)
+  if ((begin > 0 && analysis.text[begin - 1] === ".") || isArmContext(analysis.text, offset) !== undefined) {
     if (!(await ensureCompilerFacts(params.textDocument.uri))) return [];
     analysis = index.document(params.textDocument.uri);
     if (analysis === undefined) return [];
   }
   const prefix = analysis.text.slice(begin, offset).toLocaleLowerCase();
   const items = new Map<string, CompletionItem>();
+  // After `is` in a `when`: the classes that conform to the subject's type (`Ok<int>`, `Err<int>` of a `Result<int>`), and `null` for a nullable one.
+  const arm = isArmContext(analysis.text, offset);
+  if (arm !== undefined) {
+    const subject = analysis.occurrences.filter((occurrence) => occurrence.range.end <= arm.subjectEnd && occurrence.range.start >= arm.subjectEnd - arm.subject.length).pop();
+    // The subject's type: the compiler's on its occurrence or on another use of it, else what its parameter declares.
+    const subjectType = subject === undefined ? undefined
+      : (subject.type !== undefined && subject.type !== "" ? subject.type
+        : analysis.occurrences.find((occurrence) => subject.declarationId !== undefined && occurrence.declarationId === subject.declarationId && occurrence.type !== undefined && occurrence.type !== "")?.type
+          ?? (subject.declarationId === undefined ? undefined : (() => { const declared = index.symbolById(subject.declarationId)?.symbol; return declared?.kind === "parameter" ? declared.detail : undefined; })()));
+    const arms = subjectType === undefined ? [] : conformingArms(index.symbols(), subjectType, (symbol) => {
+      const resolved = index.symbolById(symbol.id);
+      return resolved === undefined ? symbol.detail : symbolSignature(resolved.analysis, symbol);
+    });
+    if (arms.length > 0) {
+      const armPrefix = /[A-Za-z0-9_<>?.]*$/u.exec(analysis.text.slice(0, offset))?.[0].toLocaleLowerCase() ?? "";
+      for (const candidate of arms) {
+        if (armPrefix !== "" && !candidate.label.toLocaleLowerCase().startsWith(armPrefix)) continue;
+        items.set(`arm:${candidate.label}`, { label: candidate.label, kind: CompletionItemKind.Class, detail: candidate.detail, sortText: `0-${candidate.label}`,
+          textEdit: { range: { start: new PositionMap(analysis.text).position(offset - armPrefix.length), end: params.position }, newText: candidate.label } });
+      }
+      return [...items.values()];
+    }
+  }
   for (const symbol of completionSymbols(analysis, offset, begin)) {
     if (prefix !== "" && !symbol.name.toLocaleLowerCase().startsWith(prefix)) continue;
     // A compiler that resolves (analysis-resolve-v1) gives the documentation, signature and module of the selected item only
@@ -1075,7 +1101,7 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
   }
   if (!(begin > 0 && analysis.text[begin - 1] === ".")) {
     for (const keyword of ablaKeywords) {
-      if (prefix !== "" && !keyword.startsWith(prefix)) continue;
+      if (prefix !== "" && !keyword.toLocaleLowerCase().startsWith(prefix)) continue;
       if (![...items.values()].some((item) => item.label === keyword)) {
         items.set(`keyword:${keyword}`, {
           label: keyword,

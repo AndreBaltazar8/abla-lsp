@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   callContext,
+  conformingArms,
   enumCaseSymbols,
+  isArmContext,
   enumMembers,
   hideGeneratedSymbols,
   shownType,
@@ -214,4 +216,24 @@ test("an enum has fromValue after its name and value after one of its values", (
   assert.deepEqual(enumMembers(all, { name: "b", type: "nullable:Button" }).map((member) => member.label), ["value"]);
   assert.deepEqual(enumMembers(all, { name: "Meters" }), [], "a type alias has no variants");
   assert.deepEqual(enumMembers(all, { name: "x", type: "i64" }), []);
+});
+
+test("an is arm is recognised, with the text of its when subject", () => {
+  const text = "fun f(r: Result<int>): int = when (r) {\n    is Ok<int> -> 1\n    is \n}\n";
+  const at = text.indexOf("is \n") + 3;
+  assert.deepEqual(isArmContext(text, at), { subject: "r", subjectEnd: text.indexOf(") {") });
+  assert.deepEqual(isArmContext(text, text.indexOf("is Ok<int>") + 3 + 2)?.subject, "r");
+  assert.equal(isArmContext(text, text.indexOf("fun") + 3), undefined);
+  assert.equal(isArmContext("val x = this is Foo", 18), undefined, "an is outside a when body");
+});
+
+test("the classes that conform to a subject are the is arms for it", () => {
+  const symbol = (name: string, signature: string): AblaSymbol => ({
+    id: name, name, kind: "class", uri: "file:///a.ab", range: { start: 0, end: 1 }, selectionRange: { start: 0, end: 1 }, detail: "class", signature, topLevel: true,
+  });
+  const all = [symbol("Ok", "class Ok<T>(val value: T): Result<T>"), symbol("Err", "class Err<T>(val error: Failure): Result<T>"), symbol("Circle", "class Circle(val r: int) : Shape, Named"),
+    symbol("Other", "class Other(val n: int)")];
+  assert.deepEqual(conformingArms(all, "Result__abla_generic_i64").map((arm) => arm.label), ["Ok<int>", "Err<int>"]);
+  assert.deepEqual(conformingArms(all, "nullable:Shape").map((arm) => arm.label), ["Circle"]);
+  assert.deepEqual(conformingArms(all, "Nope"), []);
 });

@@ -3,10 +3,10 @@ import type { AblaSymbol, DocumentAnalysis } from "./model.js";
 import { PositionMap } from "./positions.js";
 
 export const ablaKeywords = [
-  "abstract", "await", "break", "class", "compile", "constructor",
-  "continue", "defer", "do", "else", "enum", "extern", "false", "for",
-  "fun", "generator", "if", "import", "in", "interface", "noescape",
-  "null", "own", "region", "resource", "return", "task", "thread", "true",
+  "abstract", "as", "await", "break", "class", "compile", "constructor",
+  "continue", "defer", "do", "downTo", "else", "enum", "export", "extern", "false", "for",
+  "fun", "generator", "if", "import", "in", "interface", "is", "noescape",
+  "null", "own", "private", "region", "resource", "return", "sealed", "step", "task", "thread", "true",
   "trusted", "until", "val", "var", "when", "while", "yield",
 ] as const;
 
@@ -572,4 +572,63 @@ export function enumMembers(symbols: readonly AblaSymbol[], receiver: { readonly
     }];
   }
   return [];
+}
+
+/** Where an `is` arm of a `when` is being written: the subject's text and where it ends (before its `)`), or undefined. */
+export function isArmContext(text: string, offset: number): { readonly subject: string; readonly subjectEnd: number } | undefined {
+  const written = /(?:^|[\s{,])is\s+([A-Za-z0-9_<>?.]*)$/u.exec(text.slice(0, offset));
+  if (written === null) return undefined;
+  const begin = offset - (written[1] ?? "").length;
+  // The `{` that opens the `when` this arm is in: the first one nothing closed since.
+  let depth = 0;
+  let cursor = begin;
+  while (cursor > 0) {
+    cursor -= 1;
+    const character = text[cursor];
+    if (character === "}") depth += 1;
+    else if (character === "{") {
+      if (depth === 0) break;
+      depth -= 1;
+    }
+  }
+  if (cursor <= 0 || text[cursor] !== "{") return undefined;
+  let close = cursor;
+  while (close > 0 && /\s/u.test(text[close - 1] ?? "")) close -= 1;
+  if (text[close - 1] !== ")") return undefined;
+  let level = 0;
+  let open = close - 1;
+  for (; open >= 0; open -= 1) {
+    if (text[open] === ")") level += 1;
+    else if (text[open] === "(") { level -= 1; if (level === 0) break; }
+  }
+  if (open < 0 || !/\bwhen\s*$/u.test(text.slice(Math.max(0, open - 8), open))) return undefined;
+  return { subject: text.slice(open + 1, close - 1).trim(), subjectEnd: close - 1 };
+}
+
+/** The classes whose header names `interfaceName` among what they conform to, each as the `is` arm for a subject of that interface. */
+export function conformingArms(symbols: readonly AblaSymbol[], subjectType: string, headerOf: (symbol: AblaSymbol) => string = (symbol) => symbol.signature ?? symbol.detail): readonly { readonly label: string; readonly detail: string }[] {
+  const shown = shownType(subjectType).replace(/\?$/u, "");
+  const angle = shown.indexOf("<");
+  const interfaceName = angle < 0 ? shown : shown.slice(0, angle);
+  const subjectArguments = angle < 0 ? [] : splitTopLevel(shown.slice(angle + 1, shown.length - 1)).map((entry) => entry.trim());
+  const found: { label: string; detail: string }[] = [];
+  for (const symbol of symbols) {
+    if (symbol.kind !== "class") continue;
+    const header = headerOf(symbol);
+    const conformsAt = /\)\s*:\s*([^{=]*)/u.exec(header)?.[1];
+    if (conformsAt === undefined) continue;
+    const conformances = splitTopLevel(conformsAt.trim()).map((entry) => entry.trim());
+    const matching = conformances.find((entry) => entry === interfaceName || entry.startsWith(`${interfaceName}<`));
+    if (matching === undefined) continue;
+    const parameters = /^class\s+[A-Za-z0-9_]+<([^>]*(?:<[^>]*>[^>]*)*)>/u.exec(header)?.[1];
+    let label = symbol.name;
+    if (parameters !== undefined && subjectArguments.length > 0) {
+      const names = splitTopLevel(parameters).map((entry) => entry.trim().split(":")[0] ?? "");
+      const given = matching.includes("<") ? splitTopLevel(matching.slice(matching.indexOf("<") + 1, matching.lastIndexOf(">"))).map((entry) => entry.trim()) : [];
+      const bound = names.map((name) => { const place = given.indexOf(name); return place < 0 ? undefined : subjectArguments[place]; });
+      if (bound.every((entry) => entry !== undefined)) label = `${symbol.name}<${bound.join(", ")}>`;
+    }
+    found.push({ label, detail: header });
+  }
+  return found;
 }
