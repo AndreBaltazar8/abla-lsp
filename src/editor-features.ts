@@ -320,7 +320,7 @@ export function inferredTypeHints(
     const type = types.get(symbol.id);
     if (type === undefined) continue;
     if (/^\s*:/u.test(analysis.text.slice(at, at + 12))) continue;
-    hints.push({ offset: at, label: `: ${type}` });
+    hints.push({ offset: at, label: `: ${shownType(type)}` });
   }
   return hints;
 }
@@ -424,4 +424,111 @@ export function isTestProgram(uri: string, text: string): boolean {
   if (/^\s*import\s+"abla\/test"/mu.test(text)) return true;
   const name = decodeURIComponent(uri.slice(uri.lastIndexOf("/") + 1));
   return name === "test.ab" || name.endsWith("_test.ab") || name.endsWith(".test.ab");
+}
+
+/**
+ * The symbols the compiler made for what it generates (an enum's `__abla_enum_name_Button` and `__abla_enum_from_Button` helpers, with their
+ * parameters) are no part of the program the editor shows: an outline, a workspace search or a completion list does not name them.
+ */
+export function hideGeneratedSymbols(symbols: readonly AblaSymbol[]): readonly AblaSymbol[] {
+  if (!symbols.some((symbol) => symbol.name.startsWith("__abla_"))) return symbols;
+  const hidden = new Set(symbols.filter((symbol) => symbol.name.startsWith("__abla_")).map((symbol) => symbol.id));
+  return symbols.filter((symbol) => !hidden.has(symbol.id) && (symbol.containerId === undefined || !hidden.has(symbol.containerId)));
+}
+
+/** The cases of the enum `Button` after `Button.`: the enum's own children (the compiler lists an enum as a `type` over its integer); none when the name is no (single) one. */
+export function enumCaseSymbols(symbols: readonly AblaSymbol[], receiverName: string): readonly AblaSymbol[] {
+  const enums = symbols.filter((symbol) => (symbol.kind === "enum" || symbol.kind === "type") && symbol.name === receiverName);
+  const only = enums[0];
+  if (enums.length !== 1 || only === undefined) return [];
+  return symbols.filter((symbol) => symbol.containerId === only.id);
+}
+
+const instanceMark = "__abla_generic_";
+const instanceEscapes: Readonly<Record<string, string>> = { u: "_", c: ":", l: "(", r: ")", s: ",", d: "-", g: ">", a: "<", q: "?", t: "@", p: ".", w: " " };
+const typeFamilies: Readonly<Record<string, string>> = { array: "array", shared: "Shared", weak: "Weak", mutex: "Mutex", cell: "Cell", generator: "Generator", task: "Task", thread: "Thread" };
+
+/** A generic instance's type arguments as the compiler escaped them in its name (`i64_sstring` is `i64,string`). */
+function unescapeInstanceArguments(text: string): string {
+  let output = "";
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index] ?? "";
+    if (character !== "_" || index + 1 >= text.length) { output += character; continue; }
+    const code = text[index + 1] ?? "";
+    if (code === "x" && index + 3 < text.length) { output += String.fromCharCode(Number.parseInt(text.slice(index + 2, index + 4), 16)); index += 3; continue; }
+    output += instanceEscapes[code] ?? "";
+    index += 1;
+  }
+  return output;
+}
+
+function splitTopLevel(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (character === "(" || character === "<") depth += 1;
+    else if (character === ")" || character === ">") depth -= 1;
+    else if (character === "," && depth === 0) { parts.push(text.slice(start, index)); start = index + 1; }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+function parseCompilerType(text: string, at: number): { readonly shown: string; readonly next: number } {
+  let end = at;
+  while (end < text.length && /[A-Za-z0-9_]/u.test(text[end] ?? "")) end += 1;
+  const head = text.slice(at, end);
+  if (text[end] === ":") {
+    if (head === "nullable") {
+      const inner = parseCompilerType(text, end + 1);
+      return { shown: inner.shown.includes("->") ? `(${inner.shown})?` : `${inner.shown}?`, next: inner.next };
+    }
+    const family = typeFamilies[head];
+    if (family !== undefined) {
+      const inner = parseCompilerType(text, end + 1);
+      return { shown: `${family}<${inner.shown}>`, next: inner.next };
+    }
+    if (head === "map") {
+      const key = parseCompilerType(text, end + 1);
+      if (text[key.next] === ":") {
+        const value = parseCompilerType(text, key.next + 1);
+        return { shown: `Map<${key.shown}, ${value.shown}>`, next: value.next };
+      }
+    }
+    if (head === "function" && text[end + 1] === "(") {
+      const parameters: string[] = [];
+      let cursor = end + 2;
+      while (cursor < text.length && text[cursor] !== ")") {
+        const parameter = parseCompilerType(text, cursor);
+        parameters.push(parameter.shown);
+        cursor = parameter.next;
+        if (text[cursor] === ",") cursor += 1;
+      }
+      if (text[cursor] === ")" && text.startsWith("->", cursor + 1)) {
+        const result = parseCompilerType(text, cursor + 3);
+        return { shown: `(${parameters.join(", ")}) -> ${result.shown}`, next: result.next };
+      }
+    }
+  }
+  const mark = head.indexOf(instanceMark);
+  if (mark > 0) {
+    const args = splitTopLevel(unescapeInstanceArguments(head.slice(mark + instanceMark.length))).map((argument) => shownType(argument));
+    return { shown: `${head.slice(0, mark)}<${args.join(", ")}>`, next: end };
+  }
+  return { shown: head === "i64" ? "int" : head, next: Math.max(end, at + 1) };
+}
+
+/**
+ * A type as the program writes it: the compiler's own spelling (`nullable:Button`, `array:Point`, `Pair__abla_generic_i64_sstring`, `i64`) is
+ * `Button?`, `array<Point>`, `Pair<int, string>` and `int`. A text that does not read whole as one type is kept as it came.
+ */
+export function shownType(type: string): string {
+  try {
+    const parsed = parseCompilerType(type, 0);
+    return parsed.next === type.length && parsed.shown !== "" ? parsed.shown : type;
+  } catch {
+    return type;
+  }
 }

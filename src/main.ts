@@ -51,6 +51,9 @@ import { compilerUriKey } from "./encoding.js";
 import type { CompilerWorkspaceSnapshot, CompilerPendingDiagnostic, CompilerQueryMethod, CompilerHierarchyMethod, CompilerHover, CompilerLocation } from "./compiler-protocol.js";
 import {
   ablaKeywords,
+  enumCaseSymbols,
+  hideGeneratedSymbols,
+  shownType,
   callArgumentOffsets,
   callContext,
   foldingRanges,
@@ -248,6 +251,8 @@ function completionSymbols(
     );
     const typeNames: readonly string[] =
       receiver?.type?.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
+    const cases = enumCaseSymbols(index.symbols(), receiverName);
+    if (cases.length > 0) return cases;
     const owners = index.symbols().filter(
       (symbol) =>
         (symbol.kind === "class" || symbol.kind === "interface") &&
@@ -625,7 +630,7 @@ function acceptCompilerSnapshot(snapshot: CompilerWorkspaceSnapshot): void {
       previous?.authority === "compiler" && previous.occurrencesAvailable !== false && previous.text === document.text;
     const analysis: DocumentAnalysis = {
       authority: "compiler", uri: document.uri, version: document.version, text: document.text,
-      symbols: document.symbols, occurrences: retained ? previous.occurrences : document.occurrences,
+      symbols: hideGeneratedSymbols(document.symbols), occurrences: retained ? previous.occurrences : document.occurrences,
       diagnostics: document.diagnostics,
       ...(document.imports === undefined ? {} : { imports: document.imports }),
       ...(document.occurrencesAvailable === false && !retained ? { occurrencesAvailable: false } : {}),
@@ -970,7 +975,7 @@ connection.onHover(async (params: TextDocumentPositionParams, token): Promise<Ho
     const owner = value.symbol === null ? undefined : query.snapshot?.documents.find((document) => compilerUriKey(document.uri) === compilerUriKey(value.symbol?.uri ?? ""));
     const signature = value.symbol === null ? value.type : value.symbol.signature ?? (owner === undefined ? value.symbol.detail
       : symbolSignature({ ...owner, authority: "compiler" }, value.symbol));
-    return { contents: { kind: "markdown", value: `${signatureMarkdown(signature)}${value.symbol?.documentation === undefined || value.symbol.documentation === "" ? "" : `\n\n${value.symbol.documentation}`}${value.type === "" ? "" : `\n\nType: \`${value.type}\``}\n\nAnalysis: **compiler${query.complete === false ? " (pre-CT; incomplete)" : ""}**` },
+    return { contents: { kind: "markdown", value: `${signatureMarkdown(signature)}${value.symbol?.documentation === undefined || value.symbol.documentation === "" ? "" : `\n\n${value.symbol.documentation}`}${value.type === "" ? "" : `\n\nType: \`${shownType(value.type)}\``}\n\nAnalysis: **compiler${query.complete === false ? " (pre-CT; incomplete)" : ""}**` },
       range: new PositionMap(source.text).range(value.range) };
   }
   if (!(await ensureCompilerFacts(params.textDocument.uri))) return null;
@@ -985,7 +990,7 @@ connection.onHover(async (params: TextDocumentPositionParams, token): Promise<Ho
     (candidate) => candidate.range.start <= offset && offset < candidate.range.end,
   );
   const signature = symbolSignature(resolved.analysis, resolved.symbol);
-  const type = occurrence?.type === undefined ? "" : `\n\nType: \`${occurrence.type}\``;
+  const type = occurrence?.type === undefined ? "" : `\n\nType: \`${shownType(occurrence.type)}\``;
   return {
     contents: {
       kind: "markdown",

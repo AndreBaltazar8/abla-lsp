@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   callContext,
+  enumCaseSymbols,
+  hideGeneratedSymbols,
+  shownType,
   callArgumentOffsets,
   foldingRanges,
   formatDocument,
@@ -132,8 +135,8 @@ test("type hints: an unannotated local, loop variable or lambda parameter gets t
   };
   const hints = inferredTypeHints(analysis, 0, text.length);
   assert.deepEqual(hints.map((hint) => [text.slice(0, hint.offset).split("\n").pop(), hint.label]), [
-    [" val n", ": i64"],
-    [" for (i", ": i64"],
+    [" val n", ": int"],
+    [" for (i", ": int"],
     [" val f = { a", ": string"],
   ]);
   assert.deepEqual(inferredTypeHints(analysis, 0, 5), []);
@@ -168,4 +171,33 @@ test("test programs are recognised by their abla/test import or their file name"
   assert.equal(isTestProgram("file:///p/math_test.ab", "fun main: int = 0\n"), true);
   assert.equal(isTestProgram("file:///p/app.ab", 'import "abla/io"\nfun main {}\n'), false);
   assert.equal(isTestProgram("file:///p/app.ab", '// import "abla/test"\nfun main {}\n'), false);
+});
+
+test("types are shown as the program writes them", () => {
+  assert.equal(shownType("i64"), "int");
+  assert.equal(shownType("nullable:Button"), "Button?");
+  assert.equal(shownType("array:Point"), "array<Point>");
+  assert.equal(shownType("map:string:i64"), "Map<string, int>");
+  assert.equal(shownType("Pair__abla_generic_i64_sstring"), "Pair<int, string>");
+  assert.equal(shownType("array:Box__abla_generic_i64"), "array<Box<int>>");
+  assert.equal(shownType("Box__abla_generic_array_cBox_u_uabla_ugeneric_ui64"), "Box<array<Box<int>>>");
+  assert.equal(shownType("nullable:function:(i64,string)->bool"), "((int, string) -> bool)?");
+  assert.equal(shownType("shared:Node"), "Shared<Node>");
+  assert.equal(shownType("Point"), "Point");
+  assert.equal(shownType("what is this"), "what is this");
+});
+
+test("the compiler's generated helpers are no symbols of the program", () => {
+  const symbol = (id: string, name: string, containerId?: string, kind: AblaSymbol["kind"] = "function"): AblaSymbol => ({
+    id, name, kind, uri: "file:///a.ab", range: { start: 0, end: 1 }, selectionRange: { start: 0, end: 1 }, detail: "", topLevel: containerId === undefined,
+    ...(containerId === undefined ? {} : { containerId }),
+  });
+  const all = [symbol("e", "Button", undefined, "type"), symbol("c1", "Sm", "e", "property"), symbol("h", "__abla_enum_from_Button"), symbol("p", "raw", "h", "parameter"), symbol("m", "main")];
+  assert.deepEqual(hideGeneratedSymbols(all).map((entry) => entry.name), ["Button", "Sm", "main"]);
+  const clean = all.slice(0, 2);
+  assert.equal(hideGeneratedSymbols(clean), clean);
+  assert.deepEqual(enumCaseSymbols(all, "Button").map((entry) => entry.name), ["Sm"]);
+  assert.deepEqual(enumCaseSymbols(all, "main"), []);
+  assert.deepEqual(enumCaseSymbols([symbol("a", "Meters", undefined, "type")], "Meters"), []);
+  assert.deepEqual(enumCaseSymbols(all, "Nope"), []);
 });
