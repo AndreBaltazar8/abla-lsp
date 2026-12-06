@@ -3,7 +3,11 @@ import test from "node:test";
 import {
   callContext,
   conformingArms,
+  bindingType,
   enumCaseSymbols,
+  isLocalBinding,
+  localSignature,
+  outlineSymbols,
   isArmContext,
   enumMembers,
   hideGeneratedSymbols,
@@ -236,4 +240,29 @@ test("the classes that conform to a subject are the is arms for it", () => {
   assert.deepEqual(conformingArms(all, "Result__abla_generic_i64").map((arm) => arm.label), ["Ok<int>", "Err<int>"]);
   assert.deepEqual(conformingArms(all, "nullable:Shape").map((arm) => arm.label), ["Circle"]);
   assert.deepEqual(conformingArms(all, "Nope"), []);
+});
+
+test("an outline holds declarations and their members, not a body's bindings", () => {
+  const symbol = (id: string, name: string, kind: AblaSymbol["kind"], detail: string, containerId?: string): AblaSymbol => ({
+    id, name, kind, detail, uri: "file:///a.ab", range: { start: 0, end: 1 }, selectionRange: { start: 0, end: 1 }, topLevel: containerId === undefined,
+    ...(containerId === undefined ? {} : { containerId }),
+  });
+  const all = [symbol("e", "Button", "type", "type int"), symbol("c", "Sm", "property", "Button", "e"), symbol("f", "main", "function", "fun"), symbol("p", "args", "parameter", "array<string>", "f"),
+    symbol("l", "total", "variable", "local.var", "f"), symbol("i", "i", "variable", "for", "f"), symbol("k", "Point", "class", "class"), symbol("x", "x", "property", "int", "k"), symbol("m", "area", "function", "fun", "k")];
+  const outline = outlineSymbols(all);
+  assert.deepEqual(outline.map((node) => node.symbol.name), ["Button", "main", "Point"]);
+  assert.deepEqual(outline.map((node) => node.children.map((child) => child.symbol.name)), [["Sm"], [], ["x", "area"]]);
+});
+
+test("a binding is shown with the type of its first typed use", () => {
+  const binding: AblaSymbol = { id: "b", name: "total", kind: "variable", detail: "local.var", uri: "file:///a.ab", range: { start: 0, end: 1 }, selectionRange: { start: 0, end: 1 }, topLevel: false };
+  assert.equal(isLocalBinding(binding), true);
+  assert.equal(isLocalBinding({ ...binding, detail: "fun" }), false);
+  assert.equal(localSignature(binding, "var total", "i64"), "var total: int");
+  assert.equal(localSignature({ ...binding, detail: "for", name: "p" }, "p", "Point"), "val p: Point");
+  assert.equal(localSignature({ ...binding, detail: "lambda.parameter", name: "x" }, "x", undefined), "x");
+  assert.equal(localSignature({ ...binding, detail: "local.val" }, "val total: string", "i64"), "val total: string", "a written type stays");
+  const analysis = { occurrences: [{ name: "total", range: { start: 0, end: 5 }, declarationId: "b" }, { name: "total", range: { start: 9, end: 14 }, declarationId: "b", type: "i64" }] } as unknown as DocumentAnalysis;
+  assert.equal(bindingType(analysis, "b"), "i64");
+  assert.equal(bindingType(analysis, "none"), undefined);
 });

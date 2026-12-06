@@ -53,6 +53,11 @@ import {
   ablaKeywords,
   enumCaseSymbols,
   enumMembers,
+  outlineSymbols,
+  type OutlineNode,
+  bindingType,
+  isLocalBinding,
+  localSignature,
   conformingArms,
   isArmContext,
   hideGeneratedSymbols,
@@ -850,13 +855,15 @@ connection.onDocumentSymbol(async (params: DocumentSymbolParams): Promise<Docume
   const analysis = index.document(params.textDocument.uri);
   if (analysis === undefined) return [];
   const positions = new PositionMap(analysis.text);
-  return analysis.symbols.map((symbol) => ({
-    name: symbol.name,
-    detail: `${symbol.detail} · ${analysis.authority}${analysis.analysisComplete === false ? " (pre-CT; incomplete)" : ""}`,
-    kind: symbolKind(symbol),
-    range: positions.range(symbol.range),
-    selectionRange: positions.range(symbol.selectionRange),
-  }));
+  const outline = (node: OutlineNode): DocumentSymbol => ({
+    name: node.symbol.name,
+    detail: `${node.symbol.detail} · ${analysis.authority}${analysis.analysisComplete === false ? " (pre-CT; incomplete)" : ""}`,
+    kind: symbolKind(node.symbol),
+    range: positions.range(node.symbol.range),
+    selectionRange: positions.range(node.symbol.selectionRange),
+    ...(node.children.length === 0 ? {} : { children: node.children.map(outline) }),
+  });
+  return outlineSymbols(analysis.symbols).map(outline);
 });
 
 connection.onWorkspaceSymbol(
@@ -1006,8 +1013,17 @@ connection.onHover(async (params: TextDocumentPositionParams, token): Promise<Ho
     const source = query.snapshot?.documents.find((document) => compilerUriKey(document.uri) === compilerUriKey(params.textDocument.uri));
     if (source === undefined) return null;
     const owner = value.symbol === null ? undefined : query.snapshot?.documents.find((document) => compilerUriKey(document.uri) === compilerUriKey(value.symbol?.uri ?? ""));
-    const signature = value.symbol === null ? value.type : value.symbol.signature ?? (owner === undefined ? value.symbol.detail
+    let signature = value.symbol === null ? value.type : value.symbol.signature ?? (owner === undefined ? value.symbol.detail
       : symbolSignature({ ...owner, authority: "compiler" }, value.symbol));
+    let bindingTypeText = value.type;
+    if (value.symbol !== null && isLocalBinding(value.symbol)) {
+      // A binding's declaration has no type of its own: the first typed use of it is the binding's (as the inferred-type hints take it).
+      if (bindingTypeText === "" && await ensureCompilerFacts(params.textDocument.uri)) {
+        const current = index.document(params.textDocument.uri);
+        bindingTypeText = (current === undefined ? undefined : bindingType(current, value.symbol.id)) ?? "";
+      }
+      signature = localSignature(value.symbol, signature, bindingTypeText);
+    }
     return { contents: { kind: "markdown", value: `${signatureMarkdown(signature)}${value.symbol?.documentation === undefined || value.symbol.documentation === "" ? "" : `\n\n${value.symbol.documentation}`}${value.type === "" ? "" : `\n\nType: \`${shownType(value.type)}\``}\n\nAnalysis: **compiler${query.complete === false ? " (pre-CT; incomplete)" : ""}**` },
       range: new PositionMap(source.text).range(value.range) };
   }

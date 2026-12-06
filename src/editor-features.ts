@@ -632,3 +632,46 @@ export function conformingArms(symbols: readonly AblaSymbol[], subjectType: stri
   }
   return found;
 }
+
+/** Whether `symbol` is a binding of a body: a local, a loop's variable, a lambda's parameter (what the compiler gives no signature of). */
+export function isLocalBinding(symbol: AblaSymbol): boolean {
+  return symbol.signature === undefined && /^(?:local\.(?:val|var|own)|for|lambda\.parameter)/u.test(symbol.detail);
+}
+
+/** The type of the first use of `declarationId` that the compiler typed: its declaration has none, and a binding with no written type has this one. */
+export function bindingType(analysis: DocumentAnalysis, declarationId: string): string | undefined {
+  const typed = analysis.occurrences.find((occurrence) => occurrence.declarationId === declarationId && occurrence.type !== undefined && occurrence.type !== "");
+  return typed?.type;
+}
+
+/** A binding as hover shows it: `val letter: int`, `var total: int`, `x: string` for a lambda's parameter (a destructured name is a `val`). */
+export function localSignature(symbol: AblaSymbol, sourceSignature: string, type: string | undefined): string {
+  const keyword = /^local\.var/u.test(symbol.detail) ? "var " : /^lambda\.parameter/u.test(symbol.detail) ? "" : "val ";
+  const written = /^(?:val|var)\s+[A-Za-z_][A-Za-z0-9_]*\s*:\s*\S/u.test(sourceSignature);
+  if (written) return sourceSignature;
+  return `${keyword}${symbol.name}${type === undefined || type === "" ? "" : `: ${shownType(type)}`}`;
+}
+
+/** A symbol of the outline with the symbols declared inside it. */
+export interface OutlineNode {
+  readonly symbol: AblaSymbol;
+  readonly children: OutlineNode[];
+}
+
+/**
+ * What a file's outline lists: its declarations with their members (a class's fields and methods, an enum's variants) nested under them.
+ * A body's bindings (locals, loop variables, lambda parameters) and a function's parameters are not part of it.
+ */
+export function outlineSymbols(symbols: readonly AblaSymbol[]): readonly OutlineNode[] {
+  const kept = symbols.filter((symbol) => !isLocalBinding(symbol) && symbol.kind !== "parameter");
+  const nodes = new Map<string, OutlineNode>(kept.map((symbol) => [symbol.id, { symbol, children: [] }]));
+  const roots: OutlineNode[] = [];
+  for (const symbol of kept) {
+    const node = nodes.get(symbol.id);
+    if (node === undefined) continue;
+    const parent = symbol.containerId === undefined ? undefined : nodes.get(symbol.containerId);
+    if (parent !== undefined && parent !== node) parent.children.push(node);
+    else roots.push(node);
+  }
+  return roots;
+}
