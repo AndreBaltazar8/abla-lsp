@@ -9,5 +9,6 @@
 (lambda_parameters (identifier) @local.definition)
 (property_declaration name: (identifier) @local.definition)
 (for_statement (identifier) @local.definition)
+(destructuring_pattern (identifier) @local.definition)
 
 (identifier) @local.reference

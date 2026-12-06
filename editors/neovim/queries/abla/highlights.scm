@@ -4,6 +4,7 @@
 
 ; Literals
 (integer_literal) @number
+(char_literal) @character
 (float_literal) @number.float
 (boolean_literal) @constant.builtin.boolean
 (null_literal) @constant.builtin
@@ -20,6 +21,11 @@
 (class_declaration name: (identifier) @type)
 (interface_declaration name: (identifier) @type)
 (type_alias (identifier) @type)
+(enum_declaration (identifier) @type)
+(enum_variant name: (identifier) @constant)
+(destructuring_pattern (identifier) @variable)
+(for_statement index: (identifier) @variable)
+(for_statement element: (identifier) @variable)
 (type_parameter (identifier) @type)
 (property_declaration name: (identifier) @variable)
 (parameter name: (identifier) @variable.parameter)
@@ -56,18 +62,18 @@
 
 ; Keywords
 [
-  "fun" "class" "interface" "val" "var" "type" "extend" "operator" "where"
+  "fun" "class" "interface" "val" "var" "type" "enum" "extend" "operator" "where"
 ] @keyword
 
 [
   "private" "export" "abstract" "sealed" "resource" "trusted" "noescape"
-  "compile" "extern" "override" "open" "own" "vararg" "by"
+  "compile" "extern" "override" "open" "own" "vararg" "by" "const"
 ] @keyword.modifier
 
 [ "import" "contract" "as" ] @keyword.import
 
 [ "if" "else" "when" "is" ] @keyword.conditional
-[ "for" "while" "do" "in" "break" "continue" "until" ] @keyword.repeat
+[ "for" "while" "do" "in" "break" "continue" "until" "downTo" "step" ] @keyword.repeat
 [ "return" "yield" ] @keyword.return
 [ "defer" "await" "region" "atomic" "generator" "task" "thread" "move" ] @keyword
 
