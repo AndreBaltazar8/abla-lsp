@@ -10,6 +10,7 @@ import {
   outlineSymbols,
   isArmContext,
   enumMembers,
+  indexImportEdit,
   hideGeneratedSymbols,
   shownType,
   callArgumentOffsets,
@@ -265,4 +266,15 @@ test("a binding is shown with the type of its first typed use", () => {
   const analysis = { occurrences: [{ name: "total", range: { start: 0, end: 5 }, declarationId: "b" }, { name: "total", range: { start: 9, end: 14 }, declarationId: "b", type: "i64" }] } as unknown as DocumentAnalysis;
   assert.equal(bindingType(analysis, "b"), "i64");
   assert.equal(bindingType(analysis, "none"), undefined);
+});
+
+test("an import of one file of a directory with an index is offered through the index", () => {
+  const indexes = new Map([["/p/src/render/index.ab", "export import \"mesh.ab\"\nexport import \"./texture.ab\" // the textures\n"]]);
+  const read = (file: string): string | undefined => indexes.get(file);
+  assert.deepEqual(indexImportEdit("import \"./render/mesh.ab\"\n", "/p/src/game.ab", read), { path: "./render/index.ab", newText: "import \"./render/index.ab\"\n" });
+  assert.deepEqual(indexImportEdit("\nimport \"../render/texture.ab\"\n", "/p/src/ui/panel.ab", read), { path: "../render/index.ab", newText: "\nimport \"../render/index.ab\"\n" });
+  assert.equal(indexImportEdit("import \"./render/camera.ab\"\n", "/p/src/game.ab", read), undefined, "a file the index does not list");
+  assert.equal(indexImportEdit("import \"./mesh.ab\"\n", "/p/src/render/other.ab", read), undefined, "a sibling imports the file itself");
+  assert.equal(indexImportEdit("import \"abla/text\"\n", "/p/src/game.ab", read), undefined, "a library module");
+  assert.equal(indexImportEdit("import \"./other/mesh.ab\"\n", "/p/src/game.ab", read), undefined, "a directory with no index");
 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { promises as fs } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -53,6 +53,7 @@ import {
   ablaKeywords,
   enumCaseSymbols,
   enumMembers,
+  indexImportEdit,
   outlineSymbols,
   type OutlineNode,
   bindingType,
@@ -1478,7 +1479,7 @@ connection.onCodeAction(async (params) => {
         });
       }
     }
-    for (const diagnostic of semanticActions ? params.context.diagnostics : []) {
+    for (const diagnostic of params.context.diagnostics) {
       if (diagnostic.source !== "ablac") continue;
       // The compiler's own fixes (a did-you-mean, a missing import) come as edits in the diagnostic's data.
       const given = dataFixes(diagnostic.data);
@@ -1492,7 +1493,22 @@ connection.onCodeAction(async (params) => {
           isPreferred: given.length === 1,
           edit: { changes: { [analysis.uri]: fix.edits.map((edit) => ({ range: edit.range, newText: edit.newText })) } },
         });
+        // An import of one file of a directory that has an index re-exporting it: the index is the other way to say it.
+        const viaIndex = fix.kind === "import" && analysis.uri.startsWith("file:") && fix.edits.length === 1 && fix.edits[0] !== undefined
+          ? indexImportEdit(fix.edits[0].newText, fileURLToPath(analysis.uri), (file) => { try { return readFileSync(file, "utf8"); } catch { return undefined; } })
+          : undefined;
+        const firstEdit = fix.edits[0];
+        if (viaIndex !== undefined && firstEdit !== undefined) {
+          actions.push({
+            title: `Import from the folder's index (${viaIndex.path})`,
+            kind: CodeActionKind.QuickFix,
+            diagnostics: [diagnostic],
+            edit: { changes: { [analysis.uri]: [{ range: firstEdit.range, newText: viaIndex.newText }] } },
+          });
+        }
       }
+      // The rest asks the compiler to validate an edit, which it does for a complete graph only: the fixes above are its own, made for the error.
+      if (!semanticActions) continue;
       // The unused-code warnings also get a removal (the compiler's own fix is the import's, or the rename to `_x`).
       for (const removal of await unusedRemovals(analysis, positions, diagnostic)) {
         try {

@@ -1,5 +1,6 @@
 import type { FoldingRange, TextEdit } from "vscode-languageserver/node";
 import type { AblaSymbol, DocumentAnalysis } from "./model.js";
+import { posix as pathPosix } from "node:path";
 import { PositionMap } from "./positions.js";
 
 export const ablaKeywords = [
@@ -674,4 +675,32 @@ export function outlineSymbols(symbols: readonly AblaSymbol[]): readonly Outline
     else roots.push(node);
   }
   return roots;
+}
+
+/**
+ * The import a directory's index offers in place of one file's: an import fix `import "../render/mesh.ab"` where `../render/index.ab` has
+ * `export import "mesh.ab"` is `import "../render/index.ab"`. `readIndex` gives the text of the index file at a path, or undefined when there is none. A file of
+ * the directory itself imports its siblings directly, and gets none.
+ */
+export function indexImportEdit(
+  newText: string,
+  importer: string,
+  readIndex: (file: string) => string | undefined,
+): { readonly path: string; readonly newText: string } | undefined {
+  const match = /import\s+"(\.{1,2}\/[^"]+\.ab)"/u.exec(newText);
+  const written = match?.[1];
+  if (written === undefined) return undefined;
+  const importerDirectory = pathPosix.dirname(importer.replaceAll("\\", "/"));
+  const target = pathPosix.normalize(pathPosix.join(importerDirectory, written));
+  const directory = pathPosix.dirname(target);
+  const name = pathPosix.basename(target);
+  const index = pathPosix.join(directory, "index.ab");
+  if (name === "index.ab" || directory === importerDirectory) return undefined;
+  const text = readIndex(index);
+  if (text === undefined) return undefined;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  if (!new RegExp(`^\\s*export\\s+import\\s+"(?:\\./)?${escaped}"\\s*(?://.*)?$`, "mu").test(text)) return undefined;
+  const relative = pathPosix.relative(importerDirectory, index);
+  const path = relative.startsWith(".") ? relative : `./${relative}`;
+  return { path, newText: newText.replace(written, path) };
 }
