@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   callContext,
   enumCaseSymbols,
+  enumMembers,
   hideGeneratedSymbols,
   shownType,
   callArgumentOffsets,
@@ -200,4 +201,17 @@ test("the compiler's generated helpers are no symbols of the program", () => {
   assert.deepEqual(enumCaseSymbols(all, "main"), []);
   assert.deepEqual(enumCaseSymbols([symbol("a", "Meters", undefined, "type")], "Meters"), []);
   assert.deepEqual(enumCaseSymbols(all, "Nope"), []);
+});
+
+test("an enum has fromValue after its name and value after one of its values", () => {
+  const symbol = (id: string, name: string, kind: AblaSymbol["kind"], detail: string, containerId?: string): AblaSymbol => ({
+    id, name, kind, detail, uri: "file:///a.ab", range: { start: 0, end: 1 }, selectionRange: { start: 0, end: 1 }, topLevel: containerId === undefined,
+    ...(containerId === undefined ? {} : { containerId }),
+  });
+  const all = [symbol("e", "Button", "type", "type i32"), symbol("c", "Sm", "property", "Button", "e"), symbol("m", "Meters", "type", "type int")];
+  assert.deepEqual(enumMembers(all, { name: "Button" }).map((member) => member.signature), ["fun fromValue(value: int): Button?"]);
+  assert.deepEqual(enumMembers(all, { name: "b", type: "Button" }).map((member) => member.signature), ["val value: i32"]);
+  assert.deepEqual(enumMembers(all, { name: "b", type: "nullable:Button" }).map((member) => member.label), ["value"]);
+  assert.deepEqual(enumMembers(all, { name: "Meters" }), [], "a type alias has no variants");
+  assert.deepEqual(enumMembers(all, { name: "x", type: "i64" }), []);
 });

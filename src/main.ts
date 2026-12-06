@@ -52,6 +52,7 @@ import type { CompilerWorkspaceSnapshot, CompilerPendingDiagnostic, CompilerQuer
 import {
   ablaKeywords,
   enumCaseSymbols,
+  enumMembers,
   hideGeneratedSymbols,
   shownType,
   callArgumentOffsets,
@@ -225,6 +226,17 @@ function importedDocument(analysis: DocumentAnalysis, requested: string): Docume
   } catch {
     return undefined;
   }
+}
+
+/** The name written before the `.` at `dot` and the type the compiler gave that name there. */
+function receiverBefore(analysis: DocumentAnalysis, dotAt: number): { readonly name: string; readonly type?: string } | undefined {
+  // (`button?.value`: the receiver ends before the `?`.)
+  const dot = analysis.text[dotAt - 1] === "?" ? dotAt - 1 : dotAt;
+  let begin = dot;
+  while (begin > 0 && /[A-Za-z0-9_]/u.test(analysis.text[begin - 1] ?? "")) begin -= 1;
+  if (begin === dot) return undefined;
+  const occurrence = analysis.occurrences.find((candidate) => candidate.range.start === begin && candidate.range.end === dot);
+  return { name: analysis.text.slice(begin, dot), ...(occurrence?.type === undefined ? {} : { type: occurrence.type }) };
 }
 
 function completionSymbols(
@@ -965,11 +977,30 @@ connection.onDocumentHighlight((params: TextDocumentPositionParams) => {
   }));
 });
 
+/** Hover on `fromValue` after an enum's name or `value` after one of its values: the compiler has no declaration for what an enum is given. */
+async function enumMemberHover(params: TextDocumentPositionParams): Promise<Hover | null> {
+  // (The value's type is on its occurrence: a hover query alone does not bring the occurrences.)
+  if (!(await ensureCompilerFacts(params.textDocument.uri))) return null;
+  const analysis = index.document(params.textDocument.uri);
+  if (analysis === undefined) return null;
+  const positions = new PositionMap(analysis.text);
+  const offset = positions.offset(params.position);
+  let begin = offset;
+  let end = offset;
+  while (begin > 0 && /[A-Za-z0-9_]/u.test(analysis.text[begin - 1] ?? "")) begin -= 1;
+  while (end < analysis.text.length && /[A-Za-z0-9_]/u.test(analysis.text[end] ?? "")) end += 1;
+  if (begin === end || analysis.text[begin - 1] !== ".") return null;
+  const receiver = receiverBefore(analysis, begin - 1);
+  const member = receiver === undefined ? undefined : enumMembers(index.symbols(), receiver).find((candidate) => candidate.label === analysis.text.slice(begin, end));
+  if (member === undefined) return null;
+  return { contents: { kind: "markdown", value: `${signatureMarkdown(member.signature)}\n\n${member.documentation}` }, range: positions.range({ start: begin, end }) };
+}
+
 connection.onHover(async (params: TextDocumentPositionParams, token): Promise<Hover | null> => {
   const query = await compilerPosition("query/hover", params, token);
   if (query !== undefined) {
     const value = query.value as CompilerHover | null;
-    if (value === null || (value.type === "" && value.symbol === null)) return null;
+    if (value === null || (value.type === "" && value.symbol === null)) return enumMemberHover(params);
     const source = query.snapshot?.documents.find((document) => compilerUriKey(document.uri) === compilerUriKey(params.textDocument.uri));
     if (source === undefined) return null;
     const owner = value.symbol === null ? undefined : query.snapshot?.documents.find((document) => compilerUriKey(document.uri) === compilerUriKey(value.symbol?.uri ?? ""));
@@ -981,7 +1012,7 @@ connection.onHover(async (params: TextDocumentPositionParams, token): Promise<Ho
   if (!(await ensureCompilerFacts(params.textDocument.uri))) return null;
   const navigation = navigationIndex(params.textDocument.uri);
   const resolved = navigation.resolve(params.textDocument.uri, params.position);
-  if (resolved === undefined) return null;
+  if (resolved === undefined) return enumMemberHover(params);
   const source = index.document(params.textDocument.uri);
   if (source === undefined) return null;
   const positions = new PositionMap(source.text);
@@ -1030,6 +1061,17 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
       ...(symbol.documentation ? { documentation: { kind: "markdown" as const, value: symbol.documentation } } : {}),
       sortText: `0-${symbol.name}`,
     });
+  }
+  if (begin > 0 && analysis.text[begin - 1] === ".") {
+    // What an enum has beside its variants: `Button.fromValue`, `b.value`.
+    const receiver = receiverBefore(analysis, begin - 1);
+    for (const member of receiver === undefined ? [] : enumMembers(index.symbols(), receiver)) {
+      if (prefix !== "" && !member.label.toLocaleLowerCase().startsWith(prefix)) continue;
+      items.set(`enum:${member.label}`, {
+        label: member.label, kind: member.kind === "function" ? CompletionItemKind.Method : CompletionItemKind.Property,
+        detail: member.signature, documentation: { kind: "markdown" as const, value: member.documentation }, sortText: `0-${member.label}`,
+      });
+    }
   }
   if (!(begin > 0 && analysis.text[begin - 1] === ".")) {
     for (const keyword of ablaKeywords) {

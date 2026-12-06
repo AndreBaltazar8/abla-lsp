@@ -532,3 +532,44 @@ export function shownType(type: string): string {
     return type;
   }
 }
+
+/** What an enum has that its source does not write: `Button.fromValue(n)` and the number of a value, `b.value`. */
+export interface EnumMember {
+  readonly label: string;
+  readonly kind: "function" | "property";
+  /** The member as the language writes it, for hover and the completion's detail. */
+  readonly signature: string;
+  readonly documentation: string;
+}
+
+/** The enum `name` (listed by the compiler as a `type` over its integer, with the variants as children), or undefined. */
+function enumNamed(symbols: readonly AblaSymbol[], name: string): AblaSymbol | undefined {
+  const found = symbols.filter((symbol) => (symbol.kind === "enum" || symbol.kind === "type") && symbol.name === name &&
+    symbols.some((child) => child.containerId === symbol.id));
+  return found.length === 1 ? found[0] : undefined;
+}
+
+/**
+ * The members of an enum that are not variants: `fromValue` after the enum's name (`Button.`), `value` after a value of it (`b.`, whose type
+ * the compiler named). Empty when the receiver is neither.
+ */
+export function enumMembers(symbols: readonly AblaSymbol[], receiver: { readonly name: string; readonly type?: string }): readonly EnumMember[] {
+  const typeEnum = enumNamed(symbols, receiver.name);
+  if (typeEnum !== undefined) {
+    const underlying = /^type\s+(\S+)/u.exec(typeEnum.detail)?.[1] ?? "int";
+    return [{
+      label: "fromValue", kind: "function", signature: `fun fromValue(value: int): ${typeEnum.name}?`,
+      documentation: `The ${typeEnum.name} numbered \`value\` (an integer of any width; ${underlying} is the enum's own), or \`null\` when no variant has that number.`,
+    }];
+  }
+  const valueType = receiver.type === undefined ? undefined : shownType(receiver.type).replace(/\?$/u, "");
+  const valueEnum = valueType === undefined ? undefined : enumNamed(symbols, valueType);
+  if (valueEnum !== undefined) {
+    const underlying = /^type\s+(\S+)/u.exec(valueEnum.detail)?.[1] ?? "int";
+    return [{
+      label: "value", kind: "property", signature: `val value: ${underlying === "i64" ? "int" : underlying}`,
+      documentation: `The number of this ${valueEnum.name} variant. \`"$b"\` is its name.`,
+    }];
+  }
+  return [];
+}
