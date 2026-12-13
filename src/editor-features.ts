@@ -704,3 +704,71 @@ export function indexImportEdit(
   const path = relative.startsWith(".") ? relative : `./${relative}`;
   return { path, newText: newText.replace(written, path) };
 }
+
+/**
+ * The parameter-name hints of one call: `name:` before each positional argument, from the parameter at its position.
+ * A named argument (`scale = 3`, `height: 2`) already says what it is for and gets none, and neither does an argument that
+ * is a variable of the parameter's own name (`area(width, 4)`).
+ */
+export function parameterNameHints(
+  text: string,
+  nameEnd: number,
+  parameterNames: readonly string[],
+): readonly { readonly offset: number; readonly label: string }[] {
+  const hints: { offset: number; label: string }[] = [];
+  const starts = callArgumentOffsets(text, nameEnd);
+  for (let argument = 0; argument < starts.length && argument < parameterNames.length; argument += 1) {
+    const offset = starts[argument];
+    const name = parameterNames[argument];
+    if (offset === undefined || name === undefined) continue;
+    const written = text.slice(offset, offset + 160);
+    if (/^[A-Za-z_][A-Za-z0-9_]*\s*(?::|=(?!=))/u.test(written)) continue;
+    const same = /^([A-Za-z_][A-Za-z0-9_]*)\s*(?:[,)]|$)/u.exec(written);
+    if (same !== null && same[1] === name) continue;
+    hints.push({ offset, label: `${name}:` });
+  }
+  return hints;
+}
+
+/**
+ * `: T` after the parameter list of a function written with an expression body and no result type (`fun half(x: int) = x / 2`),
+ * using the compiler’s declaration type. Older compilers report `fun inferred`, so fall back to a call result
+ * only for non-generic declarations outside generic classes. A single instantiation can give a misleading type.
+ */
+export function inferredReturnHints(
+  analysis: DocumentAnalysis,
+  start: number,
+  end: number,
+): readonly { readonly offset: number; readonly label: string }[] {
+  const hints: { offset: number; label: string }[] = [];
+  const text = analysis.text;
+  const types = new Map<string, string>();
+  for (const occurrence of analysis.occurrences) {
+    if (occurrence.declarationId === undefined || occurrence.type === undefined || occurrence.type === "" || types.has(occurrence.declarationId)) continue;
+    types.set(occurrence.declarationId, occurrence.type);
+  }
+  const generic = new Set(analysis.symbols.filter((symbol) => /^[^(]*</u.test(symbol.signature ?? "")).map((symbol) => symbol.id));
+  for (const symbol of analysis.symbols) {
+    if (symbol.kind !== "function" || !symbol.detail.startsWith("fun ")) continue;
+    const known = symbol.detail.slice(4).trim();
+    if (known === "inferred" && (generic.has(symbol.id) || (symbol.containerId !== undefined && generic.has(symbol.containerId)))) continue;
+    const at = symbol.selectionRange.end;
+    if (at < start - 4096 || symbol.selectionRange.start > end || text[at] !== "(") continue;
+    let depth = 0;
+    let close = -1;
+    for (let cursor = at; cursor < text.length && cursor < at + 4096; cursor += 1) {
+      const character = text[cursor];
+      if (character === "(") depth += 1;
+      else if (character === ")") {
+        depth -= 1;
+        if (depth === 0) { close = cursor + 1; break; }
+      }
+    }
+    if (close < 0 || close < start || close > end) continue;
+    if (!/^\s*=(?!=)/u.test(text.slice(close, close + 8))) continue;
+    const type = known === "inferred" ? types.get(symbol.id) : known;
+    if (type === undefined || type === "" || type === "void") continue;
+    hints.push({ offset: close, label: `: ${shownType(type)}` });
+  }
+  return hints;
+}

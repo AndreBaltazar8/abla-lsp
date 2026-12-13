@@ -1,0 +1,182 @@
+import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import test from "node:test";
+import { connect } from "./lsp-client.js";
+
+const compiler = process.env.ABLA_COMPILER;
+const source = [
+  "fun area(width: int, height: int, scale: int = 1): int = width * height * scale",
+  "fun half(x: int) = x / 2",
+  "fun main: int {",
+  "    val width = 3",
+  "    val a = area(width, 4)",
+  "    val b = area(2, 5, scale = 3)",
+  "    val c = area(height = 2, width = 5)",
+  "    val f = half(8)",
+  "    a + b + c + f",
+  "}",
+  "",
+].join("\n");
+
+test("real compiler: parameter hints skip named arguments and same-named variables, and an inferred result type is shown", {
+  skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
+  timeout: 90_000,
+}, async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-lsp-inlay-"));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "main.ab");
+  await fs.writeFile(file, source);
+  const uri = pathToFileURL(file).href;
+  const client = await connect(context, root, uri, source);
+  const request = (): Promise<unknown> => client.request("textDocument/inlayHint", {
+    textDocument: { uri },
+    range: { start: { line: 0, character: 0 }, end: { line: 12, character: 0 } },
+  }).then((reply) => reply.result);
+  let hints: Array<{ label: string; position: { line: number; character: number } }> = [];
+  for (let attempt = 0; attempt < 30 && hints.length === 0; attempt += 1) {
+    hints = (await request() as typeof hints | null) ?? [];
+    if (hints.length === 0) await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  const at = (line: number): string[] => hints.filter((hint) => hint.position.line === line).sort((left, right) => left.position.character - right.position.character).map((hint) => hint.label);
+  assert.deepEqual(at(4), [": int", "height:"], "`width` is the parameter's own name; `height:` stays");
+  assert.deepEqual(at(5), [": int", "width:", "height:"], "`scale = 3` is named");
+  assert.deepEqual(at(6), [": int"], "named arguments in any order get none");
+  assert.deepEqual(at(1), [": int"], "the result type of `half`");
+  assert.deepEqual(at(7), [": int", "x:"]);
+});
+
+test("real compiler: signature help lists every overload for a call being typed", {
+  skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
+  timeout: 90_000,
+}, async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-lsp-overloads-"));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "main.ab");
+  const text = [
+    "fun f(x: i32): i32 = x",
+    "fun f(x: u64): u64 = x",
+    "fun f(x: i32, y: string): i32 = x",
+    "fun main: int {",
+    '    val a = f(1, "a")',
+    "    val b = f(1, ",
+    "    0",
+    "}",
+    "",
+  ].join("\n");
+  await fs.writeFile(file, text);
+  const uri = pathToFileURL(file).href;
+  const client = await connect(context, root, uri, text);
+  const help = async (line: number, character: number): Promise<{ signatures: Array<{ label: string }>; activeParameter: number } | null> => {
+    const reply = await client.request("textDocument/signatureHelp", { textDocument: { uri }, position: { line, character } });
+    return reply.result as never;
+  };
+  // Typing: the text does not parse, and the compiler has no row for the call.
+  let typing = await help(5, 17);
+  // (Until the compiler's facts are in, the answer comes from the syntax index, which has no parameter lists to order by.)
+  for (let attempt = 0; attempt < 20 && typing?.signatures[0]?.label !== "fun f(x: i32, y: string): i32"; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    typing = await help(5, 17);
+  }
+  assert.ok(typing !== null, "an answer while the call is being typed");
+  assert.equal(typing.activeParameter, 1);
+  assert.deepEqual(typing.signatures.map((signature) => signature.label).sort(), [
+    "fun f(x: i32): i32", "fun f(x: i32, y: string): i32", "fun f(x: u64): u64",
+  ]);
+  assert.equal(typing.signatures[0]?.label, "fun f(x: i32, y: string): i32", "the overloads that have a second parameter come first");
+});
+
+test("real compiler: signature help for a method, an extension and a constructor being typed", {
+  skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
+  timeout: 90_000,
+}, async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-lsp-shapes-"));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "main.ab");
+  const text = [
+    "class Box(val w: int, val h: int) {",
+    "    fun grow(by: int, times: int): int = w * by * times",
+    "}",
+    "fun String.shout(times: int, mark: string): string = this",
+    "fun main: int {",
+    "    val b = Box(1, 2)",
+    "    val c = b.grow(3, ",
+    '    val s = "a".shout(2, ',
+    "    val d = Box(1, ",
+    "    0",
+    "}",
+    "",
+  ].join("\n");
+  await fs.writeFile(file, text);
+  const uri = pathToFileURL(file).href;
+  const client = await connect(context, root, uri, text);
+  const labels = async (line: number, expected: string): Promise<string[]> => {
+    let found: string[] = [];
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const reply = await client.request("textDocument/signatureHelp", {
+        textDocument: { uri }, position: { line, character: (text.split("\n")[line] ?? "").length },
+      });
+      const result = reply.result as { signatures: Array<{ label: string }>; activeParameter: number } | null;
+      found = result?.signatures.map((signature) => signature.label) ?? [];
+      if (found.length === 1 && found[0] === expected && result?.activeParameter === 1) return found;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    assert.fail(`No signature with active parameter 1 for ${expected}. Got ${JSON.stringify(found)}`);
+  };
+  assert.deepEqual(await labels(6, "fun grow(by: int, times: int): int"), ["fun grow(by: int, times: int): int"]);
+  assert.deepEqual(await labels(7, "fun String.shout(times: int, mark: string): string"), ["fun String.shout(times: int, mark: string): string"]);
+  assert.deepEqual(await labels(8, "class Box(val w: int, val h: int)"), ["class Box(val w: int, val h: int)"]);
+});
+
+test("real compiler: an uncalled function gets its inferred result hint from the declaration", {
+  skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
+  timeout: 90_000,
+}, async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-lsp-return-"));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "main.ab");
+  const text = 'fun greeting() = "hello"\nfun explicit(): string = "hello"\nfun main: int = 0\n';
+  await fs.writeFile(file, text);
+  const uri = pathToFileURL(file).href;
+  const client = await connect(context, root, uri, text);
+  let hints: Array<{ label: string; position: { line: number; character: number } }> = [];
+  for (let attempt = 0; attempt < 30 && hints.length === 0; attempt += 1) {
+    const reply = await client.request("textDocument/inlayHint", {
+      textDocument: { uri },
+      range: { start: { line: 0, character: 0 }, end: { line: 3, character: 0 } },
+    });
+    assert.equal(reply.error, undefined);
+    hints = (reply.result as typeof hints | null) ?? [];
+    if (hints.length === 0) await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.deepEqual(hints.map(({ label, position }) => ({ label, position })), [
+    { label: ": string", position: { line: 0, character: "fun greeting()".length } },
+  ]);
+});
+
+test("real compiler: the resolved overload comes first even at the first argument", {
+  skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
+  timeout: 90_000,
+}, async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-lsp-resolved-"));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "main.ab");
+  const text = 'fun f(x: int): int = x\nfun f(x: string): int = 0\nfun main: int = f("hello")\n';
+  await fs.writeFile(file, text);
+  const uri = pathToFileURL(file).href;
+  const client = await connect(context, root, uri, text);
+  let labels: string[] = [];
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const reply = await client.request("textDocument/signatureHelp", {
+      textDocument: { uri }, position: { line: 2, character: "fun main: int = f(".length },
+    });
+    assert.equal(reply.error, undefined);
+    const help = reply.result as { signatures: Array<{ label: string }> } | null;
+    labels = help?.signatures.map((signature) => signature.label) ?? [];
+    if (labels[0] === "fun f(x: string): int") break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.deepEqual(labels, ["fun f(x: string): int", "fun f(x: int): int"]);
+});

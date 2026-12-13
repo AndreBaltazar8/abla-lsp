@@ -63,7 +63,8 @@ import {
   isArmContext,
   hideGeneratedSymbols,
   shownType,
-  callArgumentOffsets,
+  inferredReturnHints,
+  parameterNameHints,
   callContext,
   foldingRanges,
   formatDocument,
@@ -81,7 +82,7 @@ import {
 import type { AblaDiagnostic, AblaSymbol, DocumentAnalysis } from "./model.js";
 import { implementationsOf, subtypesOf, supertypeIds } from "./hierarchy.js";
 import { dataFixes, diagnosticData, diagnosticMessage } from "./diagnostics.js";
-import { WorkspaceIndex, type EditResult, type RenameRequest } from "./index.js";
+import { WorkspaceIndex, type EditResult, type RenameRequest, type ResolvedSymbol } from "./index.js";
 import { PositionMap } from "./positions.js";
 import {
   AdvancedRefactors,
@@ -1199,6 +1200,16 @@ function displayModule(uri: string): string {
   }
 }
 
+/** The same declaration can be in the index twice (from the syntax and from the compiler): the one with its parameters stays. */
+function dedupeSignatures<T extends { label: string; parameters?: unknown }>(signatures: readonly T[]): T[] {
+  const seen = new Map<string, T>();
+  for (const signature of signatures) {
+    const known = seen.get(signature.label);
+    if (known === undefined || (known.parameters === undefined && signature.parameters !== undefined)) seen.set(signature.label, signature);
+  }
+  return [...seen.values()];
+}
+
 connection.onSignatureHelp(async (params) => {
   if (!(await ensureCompilerFacts(params.textDocument.uri))) return null;
   const analysis = index.document(params.textDocument.uri);
@@ -1207,21 +1218,34 @@ connection.onSignatureHelp(async (params) => {
   const found = callContext(analysis.text, offset);
   if (found === undefined) return null;
   let context: CallContext = found;
-  const resolvedCall = navigationIndex(analysis.uri).resolve(analysis.uri, new PositionMap(analysis.text).position(context.nameOffset));
-  if (resolvedCall === undefined && analysis.authority === "compiler") return null;
+  const navigation = navigationIndex(analysis.uri);
+  const resolvedCall = navigation.resolve(analysis.uri, new PositionMap(analysis.text).position(context.nameOffset));
   if (resolvedCall !== undefined && resolvedCall.symbol.kind !== "function" && resolvedCall.symbol.kind !== "class") return null;
-  const candidates = resolvedCall === undefined ? index.symbols().filter(
-    (symbol) => symbol.kind === "function" && symbol.name === context.name,
-  ) : [resolvedCall.symbol];
+  // Not resolved (a call being typed does not parse, so the compiler has no row for it): what a call of that name could be. After
+  // a `.` that is a method or an extension of the name, whatever its receiver; otherwise a function or a class.
+  const member = analysis.text.slice(0, context.nameOffset).trimEnd().endsWith(".");
+  const couldBeCalled = (symbol: AblaSymbol): boolean => symbol.name === context.name && (member
+    ? symbol.kind === "function" && (symbol.topLevel !== true || (symbol.signature ?? "").includes(`.${symbol.name}(`))
+    : (symbol.kind === "function" && symbol.topLevel === true && !(symbol.signature ?? "").includes(`.${symbol.name}(`)) || symbol.kind === "class");
+  // Every overload of the name, the resolved one first.
+  const siblings = ({ symbol, analysis }: ResolvedSymbol): AblaSymbol[] => [symbol, ...analysis.symbols.filter((other) =>
+    other.id !== symbol.id && other.kind === symbol.kind && other.name === symbol.name &&
+    other.uri === symbol.uri && other.containerId === symbol.containerId)];
+  let candidates = resolvedCall === undefined ? navigation.documents().flatMap((doc) => doc.symbols.filter(couldBeCalled)) : siblings(resolvedCall);
   if (candidates.length === 0) return null;
+  if (resolvedCall === undefined) {
+    // The overloads that have a parameter at the argument being typed come first.
+    const fits = (symbol: AblaSymbol): boolean => (symbol.parameters?.length ?? 0) > context.activeParameter;
+    candidates = [...candidates.filter(fits), ...candidates.filter((symbol) => !fits(symbol))];
+  }
   const labels = candidates[0]?.parameters?.map((parameter) => parameter.label) ?? [];
   const named = namedArgumentIndex(analysis.text, context.nameOffset + context.name.length, offset, labels);
   if (named !== undefined) context = { ...context, activeParameter: named };
   return {
     activeSignature: 0,
     activeParameter: context.activeParameter,
-    signatures: candidates.map((symbol) => {
-      const resolved = index.symbolById(symbol.id);
+    signatures: dedupeSignatures(candidates.map((symbol) => {
+      const resolved = navigation.symbolById(symbol.id);
       return {
         label: resolved === undefined
           ? `${symbol.detail} ${symbol.name}`
@@ -1235,7 +1259,7 @@ connection.onSignatureHelp(async (params) => {
           activeParameter: Math.min(context.activeParameter, Math.max(0, symbol.parameters.length - 1)),
         }),
       };
-    }),
+    })),
   };
 });
 
@@ -1337,30 +1361,17 @@ connection.languages.inlayHint.on(async (params) => {
       )
       .sort((left, right) => left.selectionRange.start - right.selectionRange.start);
     if (parameters.length === 0) continue;
-    const arguments_ = callArgumentOffsets(analysis.text, occurrence.range.end);
-    for (
-      let argument = 0;
-      argument < arguments_.length && argument < parameters.length;
-      argument += 1
-    ) {
-      const offset = arguments_[argument];
-      const parameter = parameters[argument];
-      if (offset === undefined || parameter === undefined) continue;
-      const following = analysis.text.slice(offset, offset + parameter.name.length + 2);
-      if (
-        following.startsWith(`${parameter.name}:`) ||
-        following.startsWith(`${parameter.name} =`)
-      ) continue;
+    for (const hint of parameterNameHints(analysis.text, occurrence.range.end, parameters.map((parameter) => parameter.name))) {
       hints.push({
-        position: positions.position(offset),
-        label: `${parameter.name}:`,
+        position: positions.position(hint.offset),
+        label: hint.label,
         kind: InlayHintKind.Parameter,
         paddingRight: true,
       });
     }
   }
   if (typeInlayHints) {
-    for (const hint of inferredTypeHints(analysis, requestedStart, requestedEnd)) {
+    for (const hint of [...inferredTypeHints(analysis, requestedStart, requestedEnd), ...inferredReturnHints(analysis, requestedStart, requestedEnd)]) {
       hints.push({ position: positions.position(hint.offset), label: hint.label, kind: InlayHintKind.Type });
     }
   }
