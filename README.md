@@ -134,8 +134,10 @@ object and indent queries. A missing editor is skipped.
 
 ## Development
 
-Node.js 20 or newer and Abla 0.2.68 or newer (CI tests against 0.2.73) with analysis protocol version 1
-are required for the complete semantic and new-file refactor feature set.
+Node.js 20 or newer and analysis protocol version 1 are required for the complete semantic
+and new-file refactor feature set. CI tests the oldest supported compiler, Abla 0.2.73, on
+Linux and macOS. A second Linux job runs Abla 0.2.91 with `ABLA_COMPILER_GRAPH` set to
+exercise the newer graph protocol tests.
 
 ```sh
 npm ci

@@ -35,6 +35,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15, macos-15-intel]
+        compiler: ["0.2.73"]
+        # Exercise the current protocol once, without repeating both macOS installs.
+        include:
+          - os: ubuntu-24.04
+            compiler: "0.2.91"
+            graph: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -49,7 +55,10 @@ jobs:
             editors/vscode/package-lock.json
       - uses: AndreBaltazar8/setup-abla@a866a608a72046d46203633dd28726ef284611da # LLVM 23 on macOS
         with:
-          version: "0.2.73"
+          version: ${{ matrix.compiler }}
+      - name: Enable graph integration tests
+        if: matrix.graph
+        run: echo "ABLA_COMPILER_GRAPH=$(command -v ablac)" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm ci --prefix editors/vscode
       - run: npm test
