@@ -36,7 +36,7 @@ test("real graph compiler: projections, positional UTF-8 queries, overlays and d
   assert.equal((definition.value as AblaSymbol).uri, depUri);
   assert.deepEqual((definition.value as AblaSymbol).selectionRange, { start: 4, end: 10 });
   const hover = await workspace.position("query/hover", uri, offset);
-  assert.equal((hover.value as CompilerHover).type, "i64");
+  assert.match((hover.value as CompilerHover).type, /^(int|i64)$/);
   const references = await workspace.position("query/references", uri, offset);
   assert.deepEqual(new Set((references.value as readonly CompilerLocation[]).map((v) => v.uri)), new Set([uri, depUri]));
   assert.equal((references.value as readonly CompilerLocation[]).find((v) => v.uri === uri)?.range.start, offset);
@@ -47,7 +47,7 @@ test("real graph compiler: projections, positional UTF-8 queries, overlays and d
   await workspace.update("open", { uri: depUri, version: 1, text: 'fun answer: string = "overlay"\n' });
   assert.equal(((await workspace.position("query/hover", uri, offset)).value as CompilerHover).type, "string");
   await workspace.close(depUri);
-  assert.equal(((await workspace.position("query/hover", uri, offset)).value as CompilerHover).type, "i64");
+  assert.match(((await workspace.position("query/hover", uri, offset)).value as CompilerHover).type, /^(int|i64)$/);
   // No invalidation notification: the compiler's revision check must catch disk changes.
   await fs.writeFile(dep, 'fun answer: string = "disk"\n');
   assert.equal(((await workspace.position("query/hover", uri, offset)).value as CompilerHover).type, "string");

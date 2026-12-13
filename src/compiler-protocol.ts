@@ -67,9 +67,23 @@ export interface CompilerPositionParams {
 }
 export interface CompilerLocation { readonly uri: string; readonly range: OffsetRange }
 export interface CompilerHover { readonly range: OffsetRange; readonly type: string; readonly symbol: AblaSymbol | null }
+/** The typed receiver and the members the compiler offers at the cursor. */
+export interface CompilerMembers {
+  readonly receiver: { readonly type: string };
+  readonly items: readonly {
+    readonly name: string;
+    readonly kind: "function" | "property";
+    readonly signature: string;
+    readonly own?: boolean;
+    readonly imported: boolean;
+    readonly module: string;
+  }[];
+}
 export interface CompilerQueryResult<Value> extends Pick<CompilerGraphMetadata, "complete" | "pending"> {
   readonly revision: string;
   readonly value: Value;
+  /** A query outside the entry graph may refer to a source only its own revision has. */
+  readonly sources?: readonly { readonly uri: string; readonly text: string }[];
 }
 
 export interface CompilerInitializeParams {
@@ -144,6 +158,7 @@ export type CompilerMethod =
   | "document/change"
   | "document/close"
   | "analyze"
+  | "query/members"
   | "query/missingImports"
   | "refactor/validate"
   | "format"

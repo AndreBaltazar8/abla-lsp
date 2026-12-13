@@ -25,6 +25,7 @@ import {
   type CompilerQueryResult,
   type CompilerLocation,
   type CompilerHover,
+  type CompilerMembers,
   type CompilerHierarchyMethod,
 } from "./compiler-protocol.js";
 import { normalizeCompilerSnapshot, Utf8OffsetMap, compilerUriKey, normalizePending } from "./encoding.js";
@@ -67,6 +68,7 @@ export class CompilerClient {
   #nextId = 1;
   #stopping = false;
   #sourceRevision: string | undefined;
+  #members = false;
   #missingImports = false;
   #format = false;
   readonly #sources = new Map<string, { readonly uri: string; readonly map: Utf8OffsetMap }>();
@@ -84,6 +86,7 @@ export class CompilerClient {
     if (this.#process !== undefined) throw new Error("compiler client is already started");
     this.#stopping = false;
     this.#sourceRevision = undefined;
+    this.#members = false;
     this.#missingImports = false;
     this.#format = false;
     this.#sources.clear();
@@ -123,6 +126,7 @@ export class CompilerClient {
     });
     const initialized = await this.request<CompilerInitializeResult>("initialize", params);
     this.#since = params.analysisMode === "graph-v2" && initialized.capabilities.includes("analysis-since-v1");
+    this.#members = initialized.capabilities.includes("analysis-members-v1");
     this.#missingImports = initialized.capabilities.includes("analysis-missing-imports-v1");
     this.#format = initialized.capabilities.includes("format-v1");
     return initialized;
@@ -224,7 +228,7 @@ export class CompilerClient {
     this.#checkQueryRevision(params, result.revision);
     const value = result.value === null ? null : {
       ...result.value, range: this.#source(params.uri).map.range(result.value.range),
-      symbol: result.value.symbol === null ? null : this.#symbol(result.value.symbol),
+      symbol: result.value.symbol === null ? null : this.#symbol(result.value.symbol, result.sources),
     };
     return this.#queryResult(params, result, value);
   }
@@ -251,8 +255,12 @@ export class CompilerClient {
     return source;
   }
 
-  #symbol(symbol: AblaSymbol): AblaSymbol {
-    const source = this.#source(symbol.uri);
+  #symbol(symbol: AblaSymbol, sources?: CompilerQueryResult<unknown>["sources"]): AblaSymbol {
+    // Side-entry destinations can be outside the snapshot. Their byte offsets belong to the supplied text,
+    // which must not replace the entry's source map or survive this query.
+    const key = compilerUriKey(symbol.uri);
+    const extra = sources?.find(candidate => compilerUriKey(candidate.uri) === key);
+    const source = extra === undefined ? this.#source(symbol.uri) : { uri: extra.uri, map: new Utf8OffsetMap(extra.text) };
     return { ...symbol, uri: source.uri, range: source.map.range(symbol.range), selectionRange: source.map.range(symbol.selectionRange) };
   }
 
@@ -266,6 +274,15 @@ export class CompilerClient {
     this.#checkQueryRevision(params, result.revision);
     const maps = new Map([...this.#sources].map(([uri, source]) => [uri, source.map]));
     return { ...result, value, ...(result.pending === undefined ? {} : { pending: normalizePending(result.pending, maps) }) };
+  }
+
+  async members(uri: string, revision: string, offset: number): Promise<CompilerMembers | null> {
+    if (!this.#members || revision !== this.#sourceRevision) return null;
+    const source = this.#source(uri);
+    const answer = await this.request<CompilerMembers | null>("query/members", {
+      uri, revision, offset: source.map.byteOffset(offset),
+    });
+    return revision === this.#sourceRevision ? answer : null;
   }
 
   async missingImports(uri: string, revision: string): Promise<{ readonly offset: number; readonly newText: string } | null> {

@@ -84,7 +84,7 @@ export class CompilerWorkspace {
   #disposed = false;
   #deferredTimer: ReturnType<typeof setTimeout> | undefined;
   #deferredEpoch = -1;
-  readonly #deferredDelay: number;
+  readonly #deferredDelay: number | undefined;
 
   constructor(client: Transport, options: {
     readonly roots: readonly string[]; readonly capabilities: readonly string[];
@@ -95,7 +95,7 @@ export class CompilerWorkspace {
     readonly deferredDelay?: number;
   }) {
     this.#entry = options.entry;
-    this.#deferredDelay = options.deferredDelay ?? 500;
+    this.#deferredDelay = options.deferredDelay;
     this.#client = client; this.#roots = options.roots; this.#accept = options.accept;
     this.#log = options.log ?? (() => undefined);
     this.graph = options.capabilities.includes("module-graph-analysis-v1");
@@ -170,8 +170,9 @@ export class CompilerWorkspace {
     }, delay);
   }
 
-  async #refreshNow(uri: string | undefined, occurrences: boolean, force: boolean): Promise<CompilerWorkspaceSnapshot | undefined> {
-    const epoch = this.#epoch;
+  async #refreshNow(uri: string | undefined, occurrences: boolean, force: boolean, epoch: number): Promise<CompilerWorkspaceSnapshot | undefined> {
+    // Operations queued before an edit are ahead of its overlay write in the transport.
+    if (this.#disposed || epoch !== this.#epoch) return undefined;
     if (occurrences) this.#fullDemandEpoch = epoch;
     const needOccurrences = occurrences || this.#fullDemandEpoch === epoch;
     const scope = this.graph ? (this.#entry ?? await compilerScope(uri, this.#roots, this.#snapshot, this.#scope)) : undefined;
@@ -199,18 +200,21 @@ export class CompilerWorkspace {
     if (result.deferred === undefined || result.deferred.length === 0 || this.#deferredEpoch === epoch) return;
     this.#deferredEpoch = epoch;
     if (this.#deferredTimer !== undefined) clearTimeout(this.#deferredTimer);
+    // Outside diagnostics already wait for the ordinary edit debounce before the parse-only reply.
+    const delay = this.#deferredDelay ?? (result.deferred.every(kind => kind === "outside-types") ? 75 : 500);
     this.#deferredTimer = setTimeout(() => {
       this.#deferredTimer = undefined;
       if (this.#disposed || epoch !== this.#epoch) return;
       this.ensure(this.#latestUri, false, true)
         .catch((error: unknown) => { if (!(error instanceof SupersededAnalysis) && !this.#disposed) this.#log(String(error)); });
-    }, this.#deferredDelay);
+    }, delay);
   }
 
   async ensure(uri?: string, occurrences = false, force = false): Promise<CompilerWorkspaceSnapshot> {
     if (occurrences) this.#fullDemandEpoch = this.#epoch;
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const snapshot = await this.#serial(() => this.#refreshNow(uri, occurrences, force));
+      const epoch = this.#epoch;
+      const snapshot = await this.#serial(() => this.#refreshNow(uri, occurrences, force, epoch));
       if (snapshot !== undefined) return snapshot;
     }
     throw new SupersededAnalysis();
@@ -223,12 +227,12 @@ export class CompilerWorkspace {
     let force = false;
     const sourceState = this.#overlays.get(compilerUriKey(uri));
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      const epoch = this.#epoch;
       try {
         const result = await this.#serial(async () => {
           if (signal?.aborted) throw signal.reason;
           if (sourceState !== this.#overlays.get(compilerUriKey(uri))) throw new SupersededAnalysis();
-          const snapshot = await this.#refreshNow(uri, false, force);
-          const epoch = this.#epoch;
+          const snapshot = await this.#refreshNow(uri, false, force, epoch);
           if (snapshot === undefined || this.#snapshotEpoch !== epoch) throw new SupersededAnalysis();
           const source = snapshot.documents.find((d) => compilerUriKey(d.uri) === compilerUriKey(uri));
           if (source === undefined) throw new CompilerProtocolError("document_not_analyzed", "document is outside the selected program graph");

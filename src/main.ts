@@ -48,7 +48,7 @@ import { TextDocument } from "vscode-languageserver-textdocument";
 import { CompilerClient, CompilerProtocolError } from "./compiler-client.js";
 import { CompilerWorkspace, SupersededAnalysis, ownedSource, compilerLocalUri } from "./compiler-workspace.js";
 import { compilerUriKey } from "./encoding.js";
-import type { CompilerWorkspaceSnapshot, CompilerPendingDiagnostic, CompilerQueryMethod, CompilerHierarchyMethod, CompilerHover, CompilerLocation } from "./compiler-protocol.js";
+import type { CompilerWorkspaceSnapshot, CompilerPendingDiagnostic, CompilerQueryMethod, CompilerHierarchyMethod, CompilerHover, CompilerMembers, CompilerLocation } from "./compiler-protocol.js";
 import {
   ablaKeywords,
   enumCaseSymbols,
@@ -251,6 +251,7 @@ function completionSymbols(
   analysis: DocumentAnalysis,
   offset: number,
   identifierBegin: number,
+  receiverType?: string,
 ): readonly AblaSymbol[] {
   if (identifierBegin > 0 && analysis.text[identifierBegin - 1] === ".") {
     let receiverBegin = identifierBegin - 1;
@@ -270,7 +271,7 @@ function completionSymbols(
         occurrence.range.end === identifierBegin - 1,
     );
     const typeNames: readonly string[] =
-      receiver?.type?.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
+      (receiver?.type ?? receiverType)?.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
     const cases = enumCaseSymbols(index.symbols(), receiverName);
     if (cases.length > 0) return cases;
     const owners = index.symbols().filter(
@@ -1050,6 +1051,21 @@ connection.onHover(async (params: TextDocumentPositionParams, token): Promise<Ho
   };
 });
 
+async function queryCompletionMembers(analysis: DocumentAnalysis, offset: number): Promise<CompilerMembers | null> {
+  const active = compiler;
+  const revision = compilerRevision;
+  if (active === undefined || revision === undefined || analysis.authority !== "compiler") return null;
+  const current = documents.get(analysis.uri);
+  if (current !== undefined && current.getText() !== analysis.text) return null;
+  const version = current?.version;
+  try {
+    const members = await active.members(analysis.uri, revision, offset);
+    return documents.get(analysis.uri)?.version === version && compiler === active && compilerRevision === revision ? members : null;
+  } catch {
+    return null;
+  }
+}
+
 connection.onCompletion(async (params): Promise<CompletionItem[]> => {
   if (!(await ensureCompilerFacts(params.textDocument.uri, false, false))) return [];
   let analysis = index.document(params.textDocument.uri);
@@ -1057,12 +1073,17 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
   const offset = new PositionMap(analysis.text).offset(params.position);
   let begin = offset;
   while (begin > 0 && /[A-Za-z0-9_]/.test(analysis.text[begin - 1] ?? "")) begin -= 1;
-  // (A member or an `is` arm needs the types of the occurrences, which a plain completion does not ask the compiler for.)
-  if ((begin > 0 && analysis.text[begin - 1] === ".") || isArmContext(analysis.text, offset) !== undefined) {
+  const isMember = begin > 0 && analysis.text[begin - 1] === ".";
+  // A member query already has the receiver's type and its members. Only the local fallback and `is` arms need occurrence rows.
+  const compilerMembers = isMember ? await queryCompletionMembers(analysis, offset) : null;
+  if ((isMember && compilerMembers === null) || isArmContext(analysis.text, offset) !== undefined) {
+    const source = analysis.text;
     if (!(await ensureCompilerFacts(params.textDocument.uri))) return [];
     analysis = index.document(params.textDocument.uri);
-    if (analysis === undefined) return [];
+    if (analysis === undefined || analysis.text !== source) return [];
   }
+  const current = documents.get(analysis.uri);
+  if (current !== undefined && current.getText() !== analysis.text) return [];
   const prefix = analysis.text.slice(begin, offset).toLocaleLowerCase();
   const items = new Map<string, CompletionItem>();
   // After `is` in a `when`: the classes that conform to the subject's type (`Ok<int>`, `Err<int>` of a `Result<int>`), and `null` for a nullable one.
@@ -1088,7 +1109,7 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
       return [...items.values()];
     }
   }
-  for (const symbol of completionSymbols(analysis, offset, begin)) {
+  for (const symbol of completionSymbols(analysis, offset, begin, compilerMembers?.receiver.type)) {
     if (prefix !== "" && !symbol.name.toLocaleLowerCase().startsWith(prefix)) continue;
     // A compiler that resolves (analysis-resolve-v1) gives the documentation, signature and module of the selected item only
     // (completionItem/resolve): the list carries the id.
@@ -1108,11 +1129,28 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
   if (begin > 0 && analysis.text[begin - 1] === ".") {
     // What an enum has beside its variants: `Button.fromValue`, `b.value`.
     const receiver = receiverBefore(analysis, begin - 1);
-    for (const member of receiver === undefined ? [] : enumMembers(index.symbols(), receiver)) {
+    const type = receiver?.type ?? compilerMembers?.receiver.type;
+    const enumReceiver = receiver === undefined || type === undefined ? receiver : { ...receiver, type };
+    for (const member of enumReceiver === undefined ? [] : enumMembers(index.symbols(), enumReceiver)) {
       if (prefix !== "" && !member.label.toLocaleLowerCase().startsWith(prefix)) continue;
       items.set(`enum:${member.label}`, {
         label: member.label, kind: member.kind === "function" ? CompletionItemKind.Method : CompletionItemKind.Property,
         detail: member.signature, documentation: { kind: "markdown" as const, value: member.documentation }, sortText: `0-${member.label}`,
+      });
+    }
+  }
+  if (compilerMembers !== null) {
+    // Prefer the instantiated member signature over the local type-name lookup. Keep completion scoped to visible names.
+    const own = new Set(compilerMembers.items.filter(member => member.own).map(member => member.name));
+    for (const [key, item] of items) {
+      if (own.has(item.label) && !key.startsWith("enum:")) items.delete(key);
+    }
+    for (const member of compilerMembers.items) {
+      if (!member.own && !member.imported) continue;
+      if (!member.name.toLocaleLowerCase().startsWith(prefix)) continue;
+      items.set(`member:${member.module}:${member.name}`, {
+        label: member.name, kind: member.kind === "function" ? CompletionItemKind.Method : CompletionItemKind.Field,
+        detail: member.signature, sortText: `0-${member.name}`,
       });
     }
   }

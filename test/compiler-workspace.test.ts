@@ -75,6 +75,19 @@ test("an answer that defers work gets one more analyze once edits stop", async (
     assert.equal(fake.analyses.length, 2, "an answer that defers nothing is not followed");
   } finally { workspace.dispose(); }
 });
+test("outside type diagnostics get a short quiet period by default", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const fake = new FakeTransport(); fake.defer = 1;
+  const workspace = new CompilerWorkspace(fake, { roots: [], capabilities, accept: () => undefined });
+  try {
+    await workspace.ensure(uri);
+    context.mock.timers.tick(74);
+    assert.equal(fake.analyses.length, 1);
+    context.mock.timers.tick(1);
+    await workspace.ensure(uri);
+    assert.equal(fake.analyses.length, 2);
+  } finally { workspace.dispose(); }
+});
 test("an edit before the quiet period ends cancels the follow-up; its own answer may defer again", async () => {
   const fake = new FakeTransport(); fake.defer = 2;
   const workspace = new CompilerWorkspace(fake, { roots: [], capabilities, accept: () => undefined, deferredDelay: 40 });
@@ -129,6 +142,26 @@ test("worker refreshes once on a stale disk revision", async () => {
     await workspace.ensure(uri); fake.revision += 1;
     assert.equal((await workspace.position("query/hover", uri, 0)).revision, "1");
     assert.equal(fake.analyses.length, 2);
+  } finally { workspace.dispose(); }
+});
+test("a refresh queued before an edit cannot publish the old buffer as the new revision", async () => {
+  const fake = new FakeTransport(); const started = deferred(); const release = deferred();
+  const accepted: number[] = [];
+  const workspace = new CompilerWorkspace(fake, { roots: [], capabilities,
+    accept: snapshot => accepted.push(snapshot.documents[0]?.version ?? -1) });
+  try {
+    await workspace.update("open", { uri, version: 1, text: fake.text });
+    await workspace.ensure(uri);
+    fake.beforeHover = async () => { started.resolve(); await release.promise; };
+    const position = workspace.position("query/hover", uri, 0);
+    const superseded = assert.rejects(position, SupersededAnalysis);
+    await started.promise;
+    const queued = workspace.ensure(uri, false, true);
+    const changed = workspace.update("change", { uri, version: 2, text: "fun changed: int = 1\n" });
+    release.resolve();
+    await Promise.all([superseded, changed]);
+    assert.equal((await queued).documents[0]?.version, 2);
+    assert.deepEqual(accepted, [1, 2]);
   } finally { workspace.dispose(); }
 });
 test("a positional reply is discarded if its source was edited while it ran", async () => {

@@ -56,6 +56,21 @@ for(const mode of ['ignore','graph-no-queries','graph'])test(`LSP compiler negot
   const rejected=await server.request('textDocument/rename',{textDocument:{uri:f.uri},position:{line:1,character:5},newName:'next'});assert.match(rejected.error?.message??'',/incomplete/);
  }
 });
+test('member completion uses the edited receiver without requesting the occurrence snapshot', {timeout:30000}, async context => {
+ const f=await fixture(); const log=path.join(f.root,'trace');
+ const server=new Server([path.resolve('test/fixtures/fake-graph-ablac.mjs'),'members',log]);
+ context.after(async()=>{await server.stop().catch(()=>undefined);await fs.rm(f.root,{recursive:true,force:true});});
+ await server.start(f.root,{path:process.execPath});
+ server.notify('textDocument/didOpen',{textDocument:{uri:f.uri,languageId:'abla',version:1,text:f.text}});
+ const text='// café 😀\nfun main: int = box.m\n';
+ server.notify('textDocument/didChange',{textDocument:{uri:f.uri,version:2},contentChanges:[{text}]});
+ const reply=await server.request('textDocument/completion',{textDocument:{uri:f.uri},position:{line:1,character:21}});
+ assert.equal(reply.error,undefined);
+ assert.ok((reply.result as CompletionItem[]).some(item=>item.label==='memberAfterEdit'));
+ const requests=await trace(log);
+ assert.ok(requests.some(m=>m.method==='query/members'));
+ assert.ok(requests.filter(m=>m.method==='analyze').every(m=>Array.isArray(m.params.fields)),'member query forced an occurrence snapshot');
+});
 test('a compiler without graph analysis (the non-graph mode is gone, #832) is not used: graph-v2, then graph-v1, then syntax mode',{timeout:30000},async context=>{
  const f=await fixture();const log=path.join(f.root,'trace');const server=new Server([path.resolve('test/fixtures/fake-graph-ablac.mjs'),'reject',log]);context.after(async()=>{await server.stop().catch(()=>undefined);await fs.rm(f.root,{recursive:true,force:true});});
  const waiting=server.wait(m=>m.method==='window/logMessage'&&String((m.params as {message?:string})?.message).includes('continuing in syntax mode'));
@@ -244,7 +259,7 @@ test('real master compiler through LSP: graph queries and incomplete refactor re
  await server.start(f.root,{path:real??'ablac'});server.notify('textDocument/didOpen',{textDocument:{uri:f.uri,languageId:'abla',version:1,text:f.text}});
  const params={textDocument:{uri:f.uri},position:{line:2,character:18}};
  const definition=await server.request('textDocument/definition',params);assert.equal(definition.error,undefined);assert.equal((definition.result as Array<{uri:string}>)[0]?.uri,f.uri);
- const hover=await server.request('textDocument/hover',params);assert.equal(hover.error,undefined);assert.match(JSON.stringify(hover.result),/i64/);
+ const hover=await server.request('textDocument/hover',params);assert.equal(hover.error,undefined);assert.match(JSON.stringify(hover.result),/Type: `(int|i64)`/);
  const refs=await server.request('textDocument/references',{...params,context:{includeDeclaration:false}});assert.equal(refs.error,undefined);assert.equal((refs.result as unknown[]).length,1);
  const rename=await server.request('textDocument/rename',{textDocument:{uri:f.uri},position:{line:1,character:5},newName:'renamed'});assert.equal(rename.error,undefined,JSON.stringify(rename.error));
  const pending='// café 😀\nval waiting = #42\nfun main: int = waiting\n';server.notify('textDocument/didChange',{textDocument:{uri:f.uri,version:2},contentChanges:[{text:pending}]});
@@ -376,4 +391,26 @@ test('without analysis-hierarchy-v1 the server reads the headers itself and asks
  server.notify('textDocument/didOpen',{textDocument:{uri:f.uri,languageId:'abla',version:1,text:`${f.text}class Impl\n`}});
  const implementation=await server.request('textDocument/implementation',{textDocument:{uri:f.uri},position:{line:2,character:18}});assert.equal(implementation.error,undefined);
  assert.ok(!(await trace(log)).some(m=>m.method==='query/implementations'||m.method==='query/supertypes'||m.method==='query/subtypes'));
+});
+
+test('hover on a new import in a document outside the entry uses the query revision', {
+  skip: real === undefined ? 'set ABLA_COMPILER_GRAPH' : false, timeout: 60000,
+}, async context => {
+  const f = await fixture();
+  const server = new Server();
+  context.after(async () => { await server.stop().catch(() => undefined); await fs.rm(f.root, { recursive: true, force: true }); });
+  const file = path.join(f.root, 'outside.ab');
+  const uri = pathToFileURL(file).href;
+  const text = 'fun main: int = 0\n';
+  await fs.writeFile(path.join(f.root, 'abla.toml'), 'name = "hover"\nentry = "main.ab"\n');
+  await fs.writeFile(file, text);
+  await server.start(f.root, { path: real! });
+  server.notify('textDocument/didOpen', { textDocument: { uri, text, version: 1, languageId: 'abla' } });
+  const edited = 'import "abla/crypto"\n// café 😀\nfun main: int = hexEncode("layout").size\n';
+  server.notify('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: edited }] });
+  const hover = await server.request('textDocument/hover', {
+    textDocument: { uri }, position: new PositionMap(edited).position(edited.indexOf('hexEncode') + 1),
+  });
+  assert.equal(hover.error, undefined);
+  assert.match(JSON.stringify(hover.result), /hexEncode/);
 });
