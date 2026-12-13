@@ -401,6 +401,7 @@ test("compiler snapshots drive type definitions", async (context) => {
     range: published.diagnostics[0]?.range,
     context: { diagnostics: published.diagnostics, only: ["quickfix"] },
   });
+  assert.equal(quickFixes.error, undefined, JSON.stringify(quickFixes.error));
   const fixes = quickFixes.result as Array<{
     edit: { changes?: Record<string, Array<{ newText: string }>> };
   }>;

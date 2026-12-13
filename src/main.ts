@@ -1532,7 +1532,7 @@ connection.onCodeAction(async (params) => {
           edit: { changes: { [analysis.uri]: fix.edits.map((edit) => ({ range: edit.range, newText: edit.newText })) } },
         });
         // An import of one file of a directory that has an index re-exporting it: the index is the other way to say it.
-        const viaIndex = fix.kind === "import" && analysis.uri.startsWith("file:") && fix.edits.length === 1 && fix.edits[0] !== undefined
+        const viaIndex = fix.kind === "import" && compilerLocalUri(analysis.uri) && fix.edits.length === 1 && fix.edits[0] !== undefined
           ? indexImportEdit(fix.edits[0].newText, fileURLToPath(analysis.uri), (file) => { try { return readFileSync(file, "utf8"); } catch { return undefined; } })
           : undefined;
         const firstEdit = fix.edits[0];
