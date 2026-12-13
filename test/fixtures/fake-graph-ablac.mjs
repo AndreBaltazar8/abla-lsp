@@ -48,7 +48,10 @@ createInterface({input:process.stdin}).on('line',line=>{
    const at=doc?.text.indexOf('box.m') ?? -1;
    if(at<0 || params.offset!==bytes(doc.text,at+5)){write(id,null);return;}
    const name=doc.version===2?'memberAfterEdit':'memberBeforeEdit';
-   write(id,{receiver:{type:'Box',owner:'Box'},items:[{name,kind:'property',signature:`val ${name}: int`,module:doc.uri,imported:true,own:true}]});return;
+   write(id,{receiver:{type:"Box",owner:"Box"},items:[
+    {name,kind:"property",signature:`val ${name}: int`,module:doc.uri,imported:true,own:true},
+    {name:"mark",kind:"function",signature:"fun mark(): int",module:doc.uri,imported:true,own:true,inheritedFrom:"Marked"},
+   ]});return;
   }
   // 'hierarchy': every relation of target is the class Impl, wherever the program declares it.
   if(method==='query/supertypes'||method==='query/subtypes'||method==='query/implementations'){

@@ -75,6 +75,8 @@ export interface CompilerMembers {
     readonly kind: "function" | "property";
     readonly signature: string;
     readonly own?: boolean;
+    /** Interface that supplies this member when the class does not override it. */
+    readonly inheritedFrom?: string;
     readonly imported: boolean;
     readonly module: string;
   }[];

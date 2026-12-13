@@ -66,7 +66,13 @@ test('member completion uses the edited receiver without requesting the occurren
  server.notify('textDocument/didChange',{textDocument:{uri:f.uri,version:2},contentChanges:[{text}]});
  const reply=await server.request('textDocument/completion',{textDocument:{uri:f.uri},position:{line:1,character:21}});
  assert.equal(reply.error,undefined);
- assert.ok((reply.result as CompletionItem[]).some(item=>item.label==='memberAfterEdit'));
+ const items=reply.result as CompletionItem[];
+ const own=items.find(item=>item.label==="memberAfterEdit");
+ const inherited=items.find(item=>item.label==="mark");
+ assert.ok(own && inherited);
+ assert.equal(own.labelDetails?.description,undefined);
+ assert.equal(inherited.labelDetails?.description,"Marked");
+ assert.ok(own.sortText && inherited.sortText && own.sortText < inherited.sortText);
  const requests=await trace(log);
  assert.ok(requests.some(m=>m.method==='query/members'));
  assert.ok(requests.filter(m=>m.method==='analyze').every(m=>Array.isArray(m.params.fields)),'member query forced an occurrence snapshot');
@@ -413,4 +419,54 @@ test('hover on a new import in a document outside the entry uses the query revis
   });
   assert.equal(hover.error, undefined);
   assert.match(JSON.stringify(hover.result), /hexEncode/);
+});
+
+test("real graph LSP completion: interface members follow a class's own members", {
+  skip: !real && !process.env.ABLA_COMPILER ? "set ABLA_COMPILER or ABLA_COMPILER_GRAPH" : false, timeout: 60_000,
+}, async (context) => {
+  const f = await fixture();
+  context.after(async () => {
+    await fs.rm(f.root, { recursive: true, force: true });
+  });
+  const text = [
+    "interface Named {",
+    "    fun label(): string",
+    "    fun shout(): string = this.label()",
+    "}",
+    "class Dog(val legs: int) : Named {",
+    '    fun label(): string = "d"',
+    "    fun zoom(): int = 1",
+    "}",
+    "fun main: int {",
+    "    val rex = Dog(4)",
+    "    rex.zoom()",
+    "}",
+    "",
+  ].join("\n");
+  await fs.writeFile(f.file, text);
+  const executable = real ?? process.env.ABLA_COMPILER ?? "ablac";
+  const compiler = new CompilerClient({ executable });
+  try {
+    const info = await compiler.start({
+      workspaceRoots: [f.root], clientName: "interface-completion-test", clientVersion: "0", analysisMode: "graph-v2",
+    });
+    if (!info.capabilities.includes("analysis-members-v1")) {
+      context.skip("compiler does not support member queries");
+      return;
+    }
+  } finally {
+    await compiler.stop();
+  }
+  const server = new Server();
+  context.after(() => server.stop());
+  await server.start(f.root, { path: executable });
+  server.notify("textDocument/didOpen", { textDocument: { uri: f.uri, languageId: "abla", version: 1, text } });
+  const reply = await server.request("textDocument/completion", {
+    textDocument: { uri: f.uri }, position: new PositionMap(text).position(text.indexOf("rex.") + "rex.".length),
+  });
+  assert.equal(reply.error, undefined);
+  const items = (reply.result as CompletionItem[]).filter((item) => ["legs", "label", "zoom", "shout"].includes(item.label));
+  items.sort((a, b) => (a.sortText ?? a.label).localeCompare(b.sortText ?? b.label));
+  assert.deepEqual(items.map((item) => item.label), ["label", "legs", "zoom", "shout"]);
+  assert.deepEqual(items.map((item) => item.labelDetails?.description), [undefined, undefined, undefined, "Named"]);
 });

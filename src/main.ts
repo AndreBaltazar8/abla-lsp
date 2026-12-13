@@ -1151,7 +1151,8 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
       if (!member.name.toLocaleLowerCase().startsWith(prefix)) continue;
       items.set(`member:${member.module}:${member.name}`, {
         label: member.name, kind: member.kind === "function" ? CompletionItemKind.Method : CompletionItemKind.Field,
-        detail: member.signature, sortText: `0-${member.name}`,
+        detail: member.signature, sortText: member.inheritedFrom === undefined ? `0-${member.name}` : `1-${member.name}`,
+        ...(member.inheritedFrom === undefined ? {} : { labelDetails: { description: member.inheritedFrom } }),
       });
     }
   }
