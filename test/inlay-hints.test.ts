@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
+import { CompilerClient } from "../src/compiler-client.js";
 import { connect } from "./lsp-client.js";
 
 const compiler = process.env.ABLA_COMPILER;
@@ -140,6 +141,22 @@ test("real compiler: an uncalled function gets its inferred result hint from the
   const text = 'fun greeting() = "hello"\nfun explicit(): string = "hello"\nfun main: int = 0\n';
   await fs.writeFile(file, text);
   const uri = pathToFileURL(file).href;
+  // There is no capability flag for inferred result types on declarations. Probe the
+  // compiler directly so an empty LSP response cannot turn a regression into a skip.
+  const probe = new CompilerClient({ executable: compiler ?? "ablac" });
+  try {
+    await probe.start({ workspaceRoots: [root], clientName: "return-hint-test", clientVersion: "0", analysisMode: "graph-v2" });
+    const snapshot = await probe.analyze({ roots: [file] });
+    const document = snapshot.documents.find((doc) => doc.uri === uri);
+    const greeting = document?.symbols.find((symbol) => symbol.name === "greeting");
+    assert.ok(document && greeting, "compiler did not report the greeting declaration");
+    if (greeting.detail === "fun inferred" && !document.occurrences.some((use) => use.declarationId === greeting.id && use.type)) {
+      context.skip("compiler does not report the inferred result of an uncalled function");
+      return;
+    }
+  } finally {
+    await probe.stop();
+  }
   const client = await connect(context, root, uri, text);
   let hints: Array<{ label: string; position: { line: number; character: number } }> = [];
   for (let attempt = 0; attempt < 30 && hints.length === 0; attempt += 1) {
