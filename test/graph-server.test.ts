@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
 import type { CompletionItem, Hover, SignatureHelp, TextEdit } from "vscode-languageserver/node";
 import { PositionMap } from "../src/positions.js";
-import { CompilerClient } from "../src/compiler-client.js";
+import { CompilerClient, CompilerProtocolError } from "../src/compiler-client.js";
 type Message = { id?:number; method?:string; result?:unknown; error?:{message:string;code?:number}; params?:unknown };
 class Server {
  readonly child:ChildProcessWithoutNullStreams;
@@ -422,7 +422,7 @@ test('hover on a new import in a document outside the entry uses the query revis
 });
 
 test("real graph LSP completion: interface members follow a class's own members", {
-  skip: real === undefined ? "set ABLA_COMPILER_GRAPH" : false, timeout: 60_000,
+  skip: !real && !process.env.ABLA_COMPILER ? "set ABLA_COMPILER or ABLA_COMPILER_GRAPH" : false, timeout: 60_000,
 }, async (context) => {
   const f = await fixture();
   context.after(async () => {
@@ -475,8 +475,27 @@ test("real graph LSP: overlapping edits, repair and rename agree with fresh full
   skip: !real && !process.env.ABLA_COMPILER ? "set ABLA_COMPILER or ABLA_COMPILER_GRAPH" : false,
   timeout: 60_000,
 }, async context => {
+  const executable = real ?? process.env.ABLA_COMPILER!;
+  // The barrier waits for query/hover, which the server only sends in graph query mode.
+  const compiler = new CompilerClient({ executable });
+  try {
+    const info = await compiler.start({
+      workspaceRoots: [], clientName: "edit-replay-test", clientVersion: "0", analysisMode: "graph-v2",
+    });
+    for (const capability of ["module-graph-analysis-v1", "no-eval-ct", "analysis-queries-v1"]) {
+      if (!info.capabilities.includes(capability)) {
+        context.skip("compiler without " + capability);
+        return;
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof CompilerProtocolError) || error.code !== "unsupported_analysis_mode") throw error;
+    context.skip("compiler without graph-v2");
+    return;
+  } finally {
+    await compiler.stop();
+  }
   const f = await fixture();
-  const executable = real!;
   const lib = path.join(f.root, "lib.ab");
   await fs.writeFile(lib, "fun answer(): int = 42\n");
   const live = new Server([path.resolve("test/fixtures/hold-hover.mjs"), executable, f.root],
