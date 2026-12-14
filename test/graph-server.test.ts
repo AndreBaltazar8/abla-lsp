@@ -5,17 +5,17 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
-import type { CompletionItem, Hover, SignatureHelp } from "vscode-languageserver/node";
+import type { CompletionItem, Hover, SignatureHelp, TextEdit } from "vscode-languageserver/node";
 import { PositionMap } from "../src/positions.js";
 import { CompilerClient } from "../src/compiler-client.js";
-type Message = { id?:number; method?:string; result?:unknown; error?:{message:string}; params?:unknown };
+type Message = { id?:number; method?:string; result?:unknown; error?:{message:string;code?:number}; params?:unknown };
 class Server {
  readonly child:ChildProcessWithoutNullStreams;
  readonly messages:Message[]=[];readonly pending=new Map<number,{resolve:(m:Message)=>void;reject:(e:Error)=>void}>();
  stderr='';buffer=Buffer.alloc(0);id=0;
  // A fake compiler's arguments reach the server through its environment: initialization options may only give analyze --stdio.
- constructor(compilerArguments?:string[]){
-  this.child=spawn(process.execPath,['dist/src/main.js','--stdio'],{stdio:['pipe','pipe','pipe'],env:{...process.env,...(compilerArguments===undefined?{}:{ABLA_COMPILER_ARGUMENTS:JSON.stringify(compilerArguments)})}});
+ constructor(compilerArguments?:string[], environment: NodeJS.ProcessEnv = {}){
+  this.child=spawn(process.execPath,['dist/src/main.js','--stdio'],{stdio:['pipe','pipe','pipe'],env:{...process.env,...environment,...(compilerArguments===undefined?{}:{ABLA_COMPILER_ARGUMENTS:JSON.stringify(compilerArguments)})}});
   this.child.stderr.on('data',b=>{this.stderr+=String(b);});
   this.child.stdout.on('data',(chunk:Buffer)=>{this.buffer=Buffer.concat([this.buffer,chunk]);this.drain();});
   this.child.on('exit',()=>{for(const p of this.pending.values())p.reject(new Error('server exited '+this.stderr));this.pending.clear();});
@@ -422,7 +422,7 @@ test('hover on a new import in a document outside the entry uses the query revis
 });
 
 test("real graph LSP completion: interface members follow a class's own members", {
-  skip: !real && !process.env.ABLA_COMPILER ? "set ABLA_COMPILER or ABLA_COMPILER_GRAPH" : false, timeout: 60_000,
+  skip: real === undefined ? "set ABLA_COMPILER_GRAPH" : false, timeout: 60_000,
 }, async (context) => {
   const f = await fixture();
   context.after(async () => {
@@ -469,4 +469,102 @@ test("real graph LSP completion: interface members follow a class's own members"
   items.sort((a, b) => (a.sortText ?? a.label).localeCompare(b.sortText ?? b.label));
   assert.deepEqual(items.map((item) => item.label), ["label", "legs", "zoom", "shout"]);
   assert.deepEqual(items.map((item) => item.labelDetails?.description), [undefined, undefined, undefined, "Named"]);
+});
+
+test("real graph LSP: overlapping edits, repair and rename agree with fresh full typing", {
+  skip: !real && !process.env.ABLA_COMPILER ? "set ABLA_COMPILER or ABLA_COMPILER_GRAPH" : false,
+  timeout: 60_000,
+}, async context => {
+  const f = await fixture();
+  const executable = real!;
+  const lib = path.join(f.root, "lib.ab");
+  await fs.writeFile(lib, "fun answer(): int = 42\n");
+  const live = new Server([path.resolve("test/fixtures/hold-hover.mjs"), executable, f.root],
+    { ABLA_ANALYSIS_INCREMENTAL_TYPING: "2" });
+  const cold = new Server(undefined, { ABLA_ANALYSIS_INCREMENTAL_TYPING: "0" });
+  const flag = (name: string) => path.join(f.root, name);
+  context.after(async () => {
+    await fs.writeFile(flag("release"), "");
+    await Promise.all([live, cold].map(s => s.stop().catch(() => s.child.kill())));
+    await fs.rm(f.root, { recursive: true, force: true });
+  });
+  const textDocument = { uri: f.uri };
+  const open = (server: Server, text: string, version: number) => server.notify("textDocument/didOpen", {
+    textDocument: { ...textDocument, languageId: "abla", version, text },
+  });
+  const edit = (text: string, version: number) => live.notify("textDocument/didChange", {
+    textDocument: { ...textDocument, version }, contentChanges: [{ text }],
+  });
+  const at = (text: string, word: string) => {
+    const index = text.lastIndexOf(word);
+    assert.ok(index >= 0);
+    return { textDocument, position: new PositionMap(text).position(index + 1) };
+  };
+  const imported = 'import "lib.ab"\nfun main: int {\n    val before = answer()\n    before + 1\n}\n';
+  await live.start(f.root, { path: process.execPath });
+  open(live, f.text, 1);
+  edit(imported, 2);
+  const old = live.request("textDocument/hover", at(imported, "before"));
+  for (let i = 0; i < 1000 && !(await fs.stat(flag("held")).catch(() => false)); i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  await fs.access(flag("held"));
+  const invalid = imported.replace("answer()", "missingName()");
+  edit(invalid, 3);
+  const definition = live.request("textDocument/definition", at(invalid, "missingName"));
+  const completion = live.request("textDocument/completion", at(invalid, "before"));
+  // Folding reads the open document synchronously without joining the compiler queue.
+  const barrier = await live.request("textDocument/foldingRange", { textDocument });
+  assert.equal(barrier.error, undefined);
+  await fs.writeFile(flag("release"), "");
+  const [obsolete, unresolved, suggestions] = await Promise.all([old, definition, completion]);
+  assert.equal(unresolved.error, undefined);
+  assert.deepEqual(unresolved.result, []);
+  assert.equal(suggestions.error, undefined);
+  assert.ok((suggestions.result as CompletionItem[]).some(item => item.label === "before"));
+  assert.equal(obsolete.error?.code, -32801, "the older hover must report ContentModified");
+  await live.wait(m => m.method === "textDocument/publishDiagnostics" &&
+    (m.params as {version: number}).version === 3 && JSON.stringify(m.params).includes("missingName"));
+  edit(imported, 4);
+  const rename = await live.request("textDocument/rename", { ...at(imported, "before"), newName: "healed" });
+  assert.equal(rename.error, undefined);
+  const edits = (rename.result as { changes: Record<string, TextEdit[]> }).changes[f.uri]!;
+  assert.equal(edits.length, 2);
+  const map = new PositionMap(imported);
+  let final = imported;
+  for (const e of edits.sort((a, b) => map.offset(b.range.start) - map.offset(a.range.start))) {
+    final = final.slice(0, map.offset(e.range.start)) + e.newText + final.slice(map.offset(e.range.end));
+  }
+  assert.equal(final, imported.replaceAll("before", "healed"));
+  edit(final, 5);
+  await cold.start(f.root, { path: executable });
+  open(cold, final, 5);
+
+  async function snapshot(server: Server) {
+    const [hover, definition, completion] = await Promise.all([
+      server.request("textDocument/hover", at(final, "healed")),
+      server.request("textDocument/definition", at(final, "answer")),
+      server.request("textDocument/completion", at(final, "healed")),
+    ]);
+    for (const reply of [hover, definition, completion]) assert.equal(reply.error, undefined);
+    await server.wait(m => m.method === "textDocument/publishDiagnostics" &&
+      (m.params as {uri: string}).uri === f.uri && (m.params as {version: number}).version === 5);
+    const latest = server.messages.filter(m => m.method === "textDocument/publishDiagnostics" &&
+      (m.params as {uri: string}).uri === f.uri).at(-1)?.params as { version: number; diagnostics: unknown[] };
+    const labels = (completion.result as CompletionItem[]).map(item => item.label).sort();
+    return { hover: hover.result, definition: definition.result, labels, latest };
+  }
+  const expected = await snapshot(cold);
+  assert.match(JSON.stringify(expected.hover), /healed/);
+  assert.equal((expected.definition as {uri: string}[])[0]?.uri, pathToFileURL(lib).href);
+  assert.ok(expected.labels.includes("healed"));
+  assert.equal(expected.latest.version, 5);
+  assert.deepEqual(expected.latest.diagnostics, []);
+  const assertCurrent = (actual: typeof expected) => assert.deepEqual(actual, expected);
+  assertCurrent(await snapshot(live));
+  await fs.writeFile(flag("plant"), "");
+  const stale = await snapshot(live);
+  assert.match(JSON.stringify(stale.hover), /before/);
+  assert.deepEqual({ ...stale, hover: expected.hover }, expected);
+  assert.throws(() => assertCurrent(stale), assert.AssertionError);
 });
