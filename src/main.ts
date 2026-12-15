@@ -1071,7 +1071,8 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
   if (!(await ensureCompilerFacts(params.textDocument.uri, false, false))) return [];
   let analysis = index.document(params.textDocument.uri);
   if (analysis === undefined) return [];
-  const offset = new PositionMap(analysis.text).offset(params.position);
+  const positions = new PositionMap(analysis.text);
+  const offset = positions.offset(params.position);
   let begin = offset;
   while (begin > 0 && /[A-Za-z0-9_]/.test(analysis.text[begin - 1] ?? "")) begin -= 1;
   const isMember = begin > 0 && analysis.text[begin - 1] === ".";
@@ -1141,14 +1142,32 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
     }
   }
   if (compilerMembers !== null) {
-    // Prefer the instantiated member signature over the local type-name lookup. Keep completion scoped to visible names.
+    // Prefer the instantiated member signature over the local type-name lookup.
     const own = new Set(compilerMembers.items.filter(member => member.own).map(member => member.name));
     for (const [key, item] of items) {
       if (own.has(item.label) && !key.startsWith("enum:")) items.delete(key);
     }
+    // An import must not choose between providers or shadow an existing completion.
+    const seen = new Set([...items.values()].map(item => item.label));
+    const conflicts = new Set<string>();
+    for (const { name } of compilerMembers.items) {
+      if (seen.has(name)) conflicts.add(name);
+      seen.add(name);
+    }
     for (const member of compilerMembers.items) {
-      if (!member.own && !member.imported) continue;
       if (!member.name.toLocaleLowerCase().startsWith(prefix)) continue;
+      if (!member.own && !member.imported) {
+        const edit = member.import;
+        if (!edit || !edit.newText || edit.offset >= begin || conflicts.has(member.name) || current === undefined) continue;
+        const at = positions.position(edit.offset);
+        items.set(`import:${member.module}:${member.name}`, {
+          label: member.name, kind: CompletionItemKind.Method, detail: member.signature,
+          labelDetails: { description: member.module }, sortText: `2-${member.name}`,
+          additionalTextEdits: [{ range: { start: at, end: at }, newText: edit.newText }],
+          data: { importUri: analysis.uri, version: current.version, revision: compilerRevision },
+        });
+        continue;
+      }
       items.set(`member:${member.module}:${member.name}`, {
         label: member.name, kind: member.kind === "function" ? CompletionItemKind.Method : CompletionItemKind.Field,
         detail: member.signature, sortText: member.inheritedFrom === undefined ? `0-${member.name}` : `1-${member.name}`,
@@ -1172,6 +1191,12 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
 });
 
 connection.onCompletionResolve(async (item): Promise<CompletionItem> => {
+  const data = item.data as { importUri?: unknown; version?: unknown; revision?: unknown } | undefined;
+  if (typeof data?.importUri === "string" &&
+      (documents.get(data.importUri)?.version !== data.version || compilerRevision !== data.revision)) {
+    const { additionalTextEdits, ...stale } = item;
+    return stale;
+  }
   const id = (item.data as { readonly id?: unknown } | undefined)?.id;
   if (typeof id !== "string" || compilerWorkspace?.resolvable !== true) return item;
   let symbol: AblaSymbol | null = null;

@@ -73,6 +73,16 @@ test('member completion uses the edited receiver without requesting the occurren
  assert.equal(own.labelDetails?.description,undefined);
  assert.equal(inherited.labelDetails?.description,"Marked");
  assert.ok(own.sortText && inherited.sortText && own.sortText < inherited.sortText);
+ assert.equal(items.filter(item=>item.label==="mark").length,1);
+ assert.ok(!items.some(item=>item.label==="many" || item.label==="missingEdit"));
+ const more=items.find(item=>item.label==="more");
+ assert.ok(more);
+ const start={line:1,character:0};
+ assert.deepEqual(more.additionalTextEdits,[{range:{start,end:start},newText:'import "abla/e"\n'}]);
+ server.notify('textDocument/didChange',{textDocument:{uri:f.uri,version:3},contentChanges:[{text:'// moved\n'+text}]});
+ const stale=await server.request('completionItem/resolve',more);
+ assert.equal(stale.error,undefined);
+ assert.equal((stale.result as CompletionItem).additionalTextEdits,undefined);
  const requests=await trace(log);
  assert.ok(requests.some(m=>m.method==='query/members'));
  assert.ok(requests.filter(m=>m.method==='analyze').every(m=>Array.isArray(m.params.fields)),'member query forced an occurrence snapshot');
@@ -612,4 +622,53 @@ test("real graph LSP: overlapping edits, repair and rename agree with fresh full
   assert.match(JSON.stringify(stale.hover), /before/);
   assert.deepEqual({ ...stale, hover: expected.hover }, expected);
   assert.throws(() => assertCurrent(stale), assert.AssertionError);
+});
+
+test("real graph LSP extension import uses the current document's insertion point", {
+  skip: !real && !process.env.ABLA_COMPILER ? "set ABLA_COMPILER or ABLA_COMPILER_GRAPH" : false, timeout: 60_000,
+}, async context => {
+  const f = await fixture();
+  context.after(() => fs.rm(f.root, { recursive: true, force: true }));
+  const executable = real ?? process.env.ABLA_COMPILER!;
+  const compiler = new CompilerClient({ executable });
+  try {
+    const info = await compiler.start({
+      workspaceRoots: [f.root], clientName: "extension-import-test", clientVersion: "0", analysisMode: "graph-v2",
+    });
+    if (!info.capabilities.includes("analysis-members-v1")) return context.skip("no member queries");
+  } finally {
+    await compiler.stop();
+  }
+  const header = 'import "abla/http"\n';
+  const body = 'fun check(request: HttpRequest): bool = request.parseJ().succeeded\nfun main: int = 0\n';
+  await fs.writeFile(f.file, header + body);
+  const server = new Server();
+  context.after(() => server.stop());
+  await server.start(f.root, { path: executable });
+  const complete = async (version: number, text: string) => {
+    const textDocument = { uri: f.uri, version };
+    if (version === 1) server.notify("textDocument/didOpen", { textDocument: { ...textDocument, languageId: "abla", text } });
+    else server.notify("textDocument/didChange", { textDocument, contentChanges: [{ text }] });
+    const position = new PositionMap(text).position(text.indexOf("parseJ") + "parseJ".length);
+    const reply = await server.request("textDocument/completion", { textDocument: { uri: f.uri }, position });
+    assert.equal(reply.error, undefined);
+    const item = (reply.result as CompletionItem[]).find(i => i.label === "parseJson");
+    assert.ok(item);
+    const resolved = await server.request("completionItem/resolve", item);
+    assert.equal(resolved.error, undefined);
+    return resolved.result as CompletionItem;
+  };
+  const line = 'import "abla/http/json"\n';
+  for (const [i, comment] of ["", "// 💡\n"].entries()) {
+    const text = comment + header + body;
+    const item = await complete(i + 1, text);
+    const start = { line: i + 1, character: 0 };
+    assert.deepEqual(item.additionalTextEdits, [{ range: { start, end: start }, newText: line }]);
+    if (i === 1) {
+      const edit = item.additionalTextEdits[0]!;
+      const at = new PositionMap(text).offset(edit.range.start);
+      const fixed = text.slice(0, at) + edit.newText + text.slice(at).replace("parseJ", item.label);
+      assert.equal((await complete(3, fixed)).additionalTextEdits, undefined);
+    }
+  }
 });

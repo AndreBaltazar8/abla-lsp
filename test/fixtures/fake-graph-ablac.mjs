@@ -51,6 +51,10 @@ createInterface({input:process.stdin}).on('line',line=>{
    write(id,{receiver:{type:"Box",owner:"Box"},items:[
     {name,kind:"property",signature:`val ${name}: int`,module:doc.uri,imported:true,own:true},
     {name:"mark",kind:"function",signature:"fun mark(): int",module:doc.uri,imported:true,own:true,inheritedFrom:"Marked"},
+    ...["abla/a", "abla/b"].map(module=>({name:"many",kind:"function",signature:"fun many()",module,imported:false,import:{offset:0,newText:`import "${module}"\n`}})),
+    {name:"mark",kind:"function",signature:"fun mark()",module:"abla/c",imported:false,import:{offset:0,newText:'import "abla/c"\n'}},
+    {name:"missingEdit",kind:"function",signature:"fun missingEdit()",module:"abla/d",imported:false},
+    {name:"more",kind:"function",signature:"fun more()",module:"abla/e",imported:false,import:{offset:bytes(doc.text,doc.text.indexOf("fun")),newText:'import "abla/e"\n'}},
    ]});return;
   }
   // 'hierarchy': every relation of target is the class Impl, wherever the program declares it.

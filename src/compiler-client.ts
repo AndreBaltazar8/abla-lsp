@@ -282,7 +282,17 @@ export class CompilerClient {
     const answer = await this.request<CompilerMembers | null>("query/members", {
       uri, revision, offset: source.map.byteOffset(offset),
     });
-    return revision === this.#sourceRevision ? answer : null;
+    if (answer === null || revision !== this.#sourceRevision) return null;
+    return { ...answer, items: answer.items.map(member => {
+      const edit = member.import;
+      if (edit === undefined) return member;
+      const offset = source.map.offset(edit.offset);
+      if (source.map.byteOffset(offset) !== edit.offset) {
+        const { import: ignored, ...withoutEdit } = member;
+        return withoutEdit;
+      }
+      return { ...member, import: { ...edit, offset } };
+    }) };
   }
 
   async missingImports(uri: string, revision: string): Promise<{ readonly offset: number; readonly newText: string } | null> {

@@ -78,6 +78,7 @@ export interface CompilerMembers {
     /** Interface that supplies this member when the class does not override it. */
     readonly inheritedFrom?: string;
     readonly imported: boolean;
+    readonly import?: { readonly offset: number; readonly newText: string };
     readonly module: string;
   }[];
 }
