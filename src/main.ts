@@ -7,6 +7,7 @@ import {
   CodeActionKind,
   createConnection,
   CompletionItemKind,
+  CompletionTriggerKind,
   DiagnosticSeverity,
   DiagnosticTag,
   DocumentHighlightKind,
@@ -48,7 +49,7 @@ import { TextDocument } from "vscode-languageserver-textdocument";
 import { CompilerClient, CompilerProtocolError } from "./compiler-client.js";
 import { CompilerWorkspace, SupersededAnalysis, ownedSource, compilerLocalUri } from "./compiler-workspace.js";
 import { compilerUriKey } from "./encoding.js";
-import type { CompilerWorkspaceSnapshot, CompilerPendingDiagnostic, CompilerQueryMethod, CompilerHierarchyMethod, CompilerHover, CompilerMembers, CompilerLocation } from "./compiler-protocol.js";
+import type { CompilerWorkspaceSnapshot, CompilerPendingDiagnostic, CompilerQueryMethod, CompilerHierarchyMethod, CompilerHover, CompilerMembers, CompilerImportable, CompilerLocation } from "./compiler-protocol.js";
 import {
   ablaKeywords,
   enumCaseSymbols,
@@ -101,7 +102,7 @@ import {
   type RemoveDeadCodeRequest,
   type ToggleCompileTimeRequest,
 } from "./refactors.js";
-import { identifierAt, SyntaxAnalyzer } from "./source.js";
+import { identifierAt, importCompletionContext, SyntaxAnalyzer } from "./source.js";
 import { removeUnusedDeclaration, removeUnusedLocal, withPreview, type TextRemoval } from "./unused-fixes.js";
 import {
   applyStagedRecipe,
@@ -195,7 +196,7 @@ function symbolKind(symbol: AblaSymbol): SymbolKind {
   }
 }
 
-function completionKind(symbol: AblaSymbol): CompletionItemKind {
+function completionKind(symbol: Pick<AblaSymbol, "kind">): CompletionItemKind {
   switch (symbol.kind) {
     case "function":
       return CompletionItemKind.Function;
@@ -1067,7 +1068,19 @@ async function queryCompletionMembers(analysis: DocumentAnalysis, offset: number
   }
 }
 
+// An import must not choose between providers or shadow an existing completion.
+function importConflicts(items: Map<string, CompletionItem>, candidates: readonly CompilerImportable[]): Set<string> {
+  const seen = new Set([...items.values()].map(item => item.label));
+  const conflicts = new Set<string>();
+  for (const { name } of candidates) {
+    if (seen.has(name)) conflicts.add(name);
+    seen.add(name);
+  }
+  return conflicts;
+}
+
 connection.onCompletion(async (params): Promise<CompletionItem[]> => {
+  const version = documents.get(params.textDocument.uri)?.version;
   if (!(await ensureCompilerFacts(params.textDocument.uri, false, false))) return [];
   let analysis = index.document(params.textDocument.uri);
   if (analysis === undefined) return [];
@@ -1085,7 +1098,7 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
     if (analysis === undefined || analysis.text !== source) return [];
   }
   const current = documents.get(analysis.uri);
-  if (current !== undefined && current.getText() !== analysis.text) return [];
+  if (current?.version !== version || (current !== undefined && current.getText() !== analysis.text)) return [];
   const prefix = analysis.text.slice(begin, offset).toLocaleLowerCase();
   const items = new Map<string, CompletionItem>();
   // After `is` in a `when`: the classes that conform to the subject's type (`Ok<int>`, `Err<int>` of a `Result<int>`), and `null` for a nullable one.
@@ -1141,31 +1154,28 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
       });
     }
   }
+  const addImport = (member: CompilerImportable, kind: CompletionItemKind) => {
+    const edit = member.import;
+    if (!edit?.newText || edit.offset >= begin || current === undefined) return;
+    const at = positions.position(edit.offset);
+    items.set(`import:${member.module}:${member.name}`, {
+      label: member.name, kind, detail: member.signature,
+      labelDetails: { description: member.module }, sortText: `2-${member.name}`,
+      additionalTextEdits: [{ range: { start: at, end: at }, newText: edit.newText }],
+      data: { importUri: current.uri, version: current.version, revision: compilerRevision },
+    });
+  };
   if (compilerMembers !== null) {
     // Prefer the instantiated member signature over the local type-name lookup.
     const own = new Set(compilerMembers.items.filter(member => member.own).map(member => member.name));
     for (const [key, item] of items) {
       if (own.has(item.label) && !key.startsWith("enum:")) items.delete(key);
     }
-    // An import must not choose between providers or shadow an existing completion.
-    const seen = new Set([...items.values()].map(item => item.label));
-    const conflicts = new Set<string>();
-    for (const { name } of compilerMembers.items) {
-      if (seen.has(name)) conflicts.add(name);
-      seen.add(name);
-    }
+    const conflicts = importConflicts(items, compilerMembers.items);
     for (const member of compilerMembers.items) {
       if (!member.name.toLocaleLowerCase().startsWith(prefix)) continue;
       if (!member.own && !member.imported) {
-        const edit = member.import;
-        if (!edit || !edit.newText || edit.offset >= begin || conflicts.has(member.name) || current === undefined) continue;
-        const at = positions.position(edit.offset);
-        items.set(`import:${member.module}:${member.name}`, {
-          label: member.name, kind: CompletionItemKind.Method, detail: member.signature,
-          labelDetails: { description: member.module }, sortText: `2-${member.name}`,
-          additionalTextEdits: [{ range: { start: at, end: at }, newText: edit.newText }],
-          data: { importUri: analysis.uri, version: current.version, revision: compilerRevision },
-        });
+        if (!conflicts.has(member.name)) addImport(member, CompletionItemKind.Method);
         continue;
       }
       items.set(`member:${member.module}:${member.name}`, {
@@ -1175,7 +1185,7 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
       });
     }
   }
-  if (!(begin > 0 && analysis.text[begin - 1] === ".")) {
+  if (!isMember) {
     for (const keyword of ablaKeywords) {
       if (prefix !== "" && !keyword.toLocaleLowerCase().startsWith(prefix)) continue;
       if (![...items.values()].some((item) => item.label === keyword)) {
@@ -1185,6 +1195,17 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
           sortText: `1-${keyword}`,
         });
       }
+    }
+  }
+  const active = compiler;
+  const revision = compilerRevision;
+  if (!isMember && current && active && revision && analysis.authority === "compiler" &&
+      importCompletionContext(analysis.text, begin, offset, params.context?.triggerKind === CompletionTriggerKind.Invoked)) {
+    const candidates = await active.importable(analysis.uri, revision, prefix).catch(() => []);
+    if (documents.get(analysis.uri)?.version !== version || compiler !== active || compilerRevision !== revision) return [];
+    const blocked = importConflicts(items, candidates);
+    for (const item of candidates) {
+      if (!blocked.has(item.name) && item.name.toLocaleLowerCase().startsWith(prefix)) addImport(item, completionKind(item));
     }
   }
   return [...items.values()].slice(0, 250);

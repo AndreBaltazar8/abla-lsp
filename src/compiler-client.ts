@@ -26,6 +26,7 @@ import {
   type CompilerLocation,
   type CompilerHover,
   type CompilerMembers,
+  type CompilerImportable,
   type CompilerHierarchyMethod,
 } from "./compiler-protocol.js";
 import { normalizeCompilerSnapshot, Utf8OffsetMap, compilerUriKey, normalizePending } from "./encoding.js";
@@ -69,6 +70,7 @@ export class CompilerClient {
   #stopping = false;
   #sourceRevision: string | undefined;
   #members = false;
+  #importable = false;
   #missingImports = false;
   #format = false;
   readonly #sources = new Map<string, { readonly uri: string; readonly map: Utf8OffsetMap }>();
@@ -87,6 +89,7 @@ export class CompilerClient {
     this.#stopping = false;
     this.#sourceRevision = undefined;
     this.#members = false;
+    this.#importable = false;
     this.#missingImports = false;
     this.#format = false;
     this.#sources.clear();
@@ -127,6 +130,7 @@ export class CompilerClient {
     const initialized = await this.request<CompilerInitializeResult>("initialize", params);
     this.#since = params.analysisMode === "graph-v2" && initialized.capabilities.includes("analysis-since-v1");
     this.#members = initialized.capabilities.includes("analysis-members-v1");
+    this.#importable = initialized.capabilities.includes("analysis-importable-v1");
     this.#missingImports = initialized.capabilities.includes("analysis-missing-imports-v1");
     this.#format = initialized.capabilities.includes("format-v1");
     return initialized;
@@ -283,16 +287,24 @@ export class CompilerClient {
       uri, revision, offset: source.map.byteOffset(offset),
     });
     if (answer === null || revision !== this.#sourceRevision) return null;
-    return { ...answer, items: answer.items.map(member => {
-      const edit = member.import;
-      if (edit === undefined) return member;
-      const offset = source.map.offset(edit.offset);
-      if (source.map.byteOffset(offset) !== edit.offset) {
-        const { import: ignored, ...withoutEdit } = member;
-        return withoutEdit;
-      }
-      return { ...member, import: { ...edit, offset } };
-    }) };
+    return { ...answer, items: answer.items.map(member => this.#normalizeImport(member, source.map)) };
+  }
+
+  async importable(uri: string, revision: string, prefix: string): Promise<readonly CompilerImportable[]> {
+    if (!this.#importable || revision !== this.#sourceRevision) return [];
+    const source = this.#source(uri);
+    const answer = await this.request<{ items: CompilerImportable[] } | null>("query/importable", { uri, revision, prefix });
+    // At the compiler's cap a second provider might have been omitted.
+    if (!answer || answer.items.length >= 60 || revision !== this.#sourceRevision) return [];
+    return answer.items.map(item => this.#normalizeImport(item, source.map));
+  }
+
+  #normalizeImport<T extends CompilerImportable>(item: T, map: Utf8OffsetMap) {
+    const { import: edit, ...rest } = item;
+    if (!edit) return rest;
+    const offset = map.offset(edit.offset);
+    if (map.byteOffset(offset) !== edit.offset) return rest;
+    return { ...rest, import: { ...edit, offset } };
   }
 
   async missingImports(uri: string, revision: string): Promise<{ readonly offset: number; readonly newText: string } | null> {

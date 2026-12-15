@@ -672,3 +672,79 @@ test("real graph LSP extension import uses the current document's insertion poin
     }
   }
 });
+
+test("top-level import completion filters context, competing providers and stale edits", async context => {
+  const f = await fixture();
+  const log = path.join(f.root, "trace");
+  const server = new Server([path.resolve("test/fixtures/fake-graph-ablac.mjs"), "imports", log]);
+  context.after(async () => { await server.stop(); await fs.rm(f.root, { recursive: true, force: true }); });
+  await server.start(f.root, { path: process.execPath });
+  server.notify("textDocument/didOpen", { textDocument: { uri: f.uri, languageId: "abla", version: 1, text: f.text } });
+  let version = 1;
+  const complete = async (tail: string, triggerKind: number) => {
+    const text = f.text + "fun probe(): int = " + tail;
+    server.notify("textDocument/didChange", { textDocument: { uri: f.uri, version: ++version }, contentChanges: [{ text }] });
+    const reply = await server.request("textDocument/completion", {
+      textDocument: { uri: f.uri }, position: new PositionMap(text).position(text.length), context: { triggerKind },
+    });
+    assert.equal(reply.error, undefined);
+    return (reply.result as CompletionItem[]).filter(item => item.additionalTextEdits);
+  };
+  const imports = await complete("ta", 1);
+  assert.deepEqual(imports.map(item => item.label), ["takeOne"]);
+  const start = { line: 1, character: 0 };
+  assert.deepEqual(imports[0]?.additionalTextEdits, [{ range: { start, end: start }, newText: 'import "abla/m1"\n' }]);
+  assert.deepEqual(await complete("ta", 3), []);
+  const stale = await server.request("completionItem/resolve", imports[0]);
+  assert.equal(stale.error, undefined);
+  assert.equal((stale.result as CompletionItem).additionalTextEdits, undefined);
+  assert.deepEqual((await complete("tak", 3)).map(item => item.label), ["takeOne"]);
+  assert.deepEqual(await complete("cap", 1), []);
+  assert.deepEqual(await complete("val tak", 3), []);
+  for (const tail of ["obj.tak", "obj. /* gap */ tak", '"tak', '"""raw\n = tak', '"${call("tak', "// tak", "/* tak"]) {
+    assert.deepEqual(await complete(tail, 1), [], tail);
+  }
+  assert.deepEqual((await trace(log)).filter(r => r.method === "query/importable").map(r => r.params.prefix), ["ta", "tak", "cap"]);
+});
+
+test("real graph LSP top-level import completes jsonParse once and respects a local shadow", {
+  skip: !real && !process.env.ABLA_COMPILER ? "set ABLA_COMPILER or ABLA_COMPILER_GRAPH" : false, timeout: 60_000,
+}, async context => {
+  const f = await fixture();
+  context.after(() => fs.rm(f.root, { recursive: true, force: true }));
+  const executable = real ?? process.env.ABLA_COMPILER!;
+  const compiler = new CompilerClient({ executable });
+  try {
+    const info = await compiler.start({
+      workspaceRoots: [f.root], clientName: "auto-import-test", clientVersion: "0", analysisMode: "graph-v2",
+    });
+    if (!info.capabilities.includes("analysis-importable-v1")) return context.skip("no importable query");
+  } finally {
+    await compiler.stop();
+  }
+  const original = '// 💡\nfun check(): bool = jsonPar("{}").succeeded\nfun main: int = 0\n';
+  await fs.writeFile(f.file, original);
+  const server = new Server();
+  context.after(() => server.stop());
+  await server.start(f.root, { path: executable });
+  const complete = async (version: number, text: string) => {
+    const textDocument = { uri: f.uri, version };
+    if (version === 1) server.notify("textDocument/didOpen", { textDocument: { ...textDocument, languageId: "abla", text } });
+    else server.notify("textDocument/didChange", { textDocument, contentChanges: [{ text }] });
+    const position = new PositionMap(text).position(text.lastIndexOf("jsonPar") + 7);
+    const reply = await server.request("textDocument/completion", { textDocument: { uri: f.uri }, position });
+    assert.equal(reply.error, undefined);
+    return (reply.result as CompletionItem[]).filter(item => item.label === "jsonParse");
+  };
+  const [item] = await complete(1, original);
+  const start = { line: 1, character: 0 };
+  assert.deepEqual(item?.additionalTextEdits, [{ range: { start, end: start }, newText: 'import "abla/json"\n' }]);
+  const edit = item.additionalTextEdits[0]!;
+  const at = new PositionMap(original).offset(edit.range.start);
+  const fixed = original.slice(0, at) + edit.newText + original.slice(at).replace("jsonPar", item.label);
+  for (const [i, text] of [fixed, 'fun check(jsonParse: int): int = jsonPar\nfun main: int = 0\n'].entries()) {
+    const visible = await complete(i + 2, text);
+    assert.equal(visible.length, 1);
+    assert.equal(visible[0]?.additionalTextEdits, undefined);
+  }
+});

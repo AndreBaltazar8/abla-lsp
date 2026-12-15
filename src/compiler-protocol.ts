@@ -67,6 +67,13 @@ export interface CompilerPositionParams {
 }
 export interface CompilerLocation { readonly uri: string; readonly range: OffsetRange }
 export interface CompilerHover { readonly range: OffsetRange; readonly type: string; readonly symbol: AblaSymbol | null }
+export interface CompilerImportable {
+  readonly name: string;
+  readonly kind: AblaSymbol["kind"];
+  readonly signature: string;
+  readonly module: string;
+  readonly import?: { readonly offset: number; readonly newText: string };
+}
 /** The typed receiver and the members the compiler offers at the cursor. */
 export interface CompilerMembers {
   readonly receiver: { readonly type: string };
@@ -78,7 +85,7 @@ export interface CompilerMembers {
     /** Interface that supplies this member when the class does not override it. */
     readonly inheritedFrom?: string;
     readonly imported: boolean;
-    readonly import?: { readonly offset: number; readonly newText: string };
+    readonly import?: NonNullable<CompilerImportable["import"]>;
     readonly module: string;
   }[];
 }
@@ -162,6 +169,7 @@ export type CompilerMethod =
   | "document/close"
   | "analyze"
   | "query/members"
+  | "query/importable"
   | "query/missingImports"
   | "refactor/validate"
   | "format"

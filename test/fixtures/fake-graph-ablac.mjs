@@ -21,7 +21,7 @@ createInterface({input:process.stdin}).on('line',line=>{
   if(params.analysisMode==='graph-v2' && mode!=='graph2' && mode!=='ignore'){error(id,'unsupported_analysis_mode','this compiler has graph-v1 only');return;}
   stable=params.analysisMode==='graph-v2' && mode==='graph2';
   graph=(params.analysisMode==='graph-v1'||stable) && mode!=='ignore';
-  write(id,{compilerVersion:'test',protocolVersion:1,capabilities:graph?['module-graph-analysis-v1','no-eval-ct','analysis-fields-v1',...(stable?['stable-declaration-ids-v1','analysis-since-v1']:[]),...(mode==='graph-no-queries'?[]:['analysis-queries-v1']),...(mode==='hierarchy'?['analysis-hierarchy-v1']:[]),...(mode==='members'?['analysis-members-v1']:[])]:['declarations']});return;
+  write(id,{compilerVersion:'test',protocolVersion:1,capabilities:graph?['module-graph-analysis-v1','no-eval-ct','analysis-fields-v1',...(stable?['stable-declaration-ids-v1','analysis-since-v1']:[]),...(mode==='graph-no-queries'?[]:['analysis-queries-v1']),...(mode==='hierarchy'?['analysis-hierarchy-v1']:[]),...(mode==='imports'?['analysis-importable-v1']:[]),...(mode==='members'?['analysis-members-v1']:[])]:['declarations']});return;
  }
  if(method==='document/open'||method==='document/change'){documents.set(params.uri,{uri:params.uri,version:params.version,text:params.text});revision++;write(id,null);return;}
  if(method==='document/close'){documents.delete(params.uri);revision++;write(id,null);return;}
@@ -44,6 +44,12 @@ createInterface({input:process.stdin}).on('line',line=>{
   if(!graph||mode==='graph-no-queries'){error(id,'method_not_found','unsupported query');return;}
   if(params.revision!==String(revision)){error(id,'stale_revision','stale');return;}
   const doc=docs.find(d=>d.uri===params.uri);const occurrence=doc?.occurrences.find(o=>o.range.start<=params.offset&&params.offset<o.range.end);const symbol=occurrence?doc.symbols[0]:null;
+  if(method==='query/importable' && mode==='imports'){
+   const names=params.prefix==='cap'?Array.from({length:60},(_,i)=>'cap'+i):['target','takeOne','takeTwo','takeTwo'];
+   const items=names.map((name,i)=>({name,kind:'function',module:'abla/m'+i,signature:'fun '+name+'()',
+     import:{offset:bytes(doc.text,doc.text.indexOf('fun')),newText:'import "abla/m'+i+'"\n'}}));
+   write(id,{items});return;
+  }
   if(method==='query/members' && mode==='members'){
    const at=doc?.text.indexOf('box.m') ?? -1;
    if(at<0 || params.offset!==bytes(doc.text,at+5)){write(id,null);return;}

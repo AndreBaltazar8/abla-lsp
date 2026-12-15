@@ -34,6 +34,36 @@ const declarationKinds = new Map<string, AblaSymbolKind>([
 const identifierStart = /[A-Za-z_]/;
 const identifierPart = /[A-Za-z0-9_]/;
 
+// Treat a whole string as one token, including quotes inside its interpolations.
+// An unfinished literal at the cursor consumes the rest of the scanned prefix.
+function literalEnd(text: string, start: number): number {
+  const close: string[] = [];
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i++]!;
+    const end = close.at(-1);
+    if (ch === end) {
+      close.pop();
+    } else if (end === '"' || end === "'") {
+      if (ch === "\\") i++;
+      else if (end === '"' && ch === "$" && text[i] === "{") { i++; close.push("}"); }
+    } else if (ch === '"' && text.startsWith('""', i)) {
+      const stop = text.indexOf('"""', i + 2);
+      if (stop < 0) return -1;
+      i = stop + 3;
+    } else if (ch === '"' || ch === "'") close.push(ch);
+    else if (ch === "{") close.push("}");
+    else if (ch === "/" && text[i] === "/") i = lineEnd(text, i);
+    else if (ch === "/" && text[i] === "*") {
+      const stop = text.indexOf("*/", i + 1);
+      if (stop < 0) return -1;
+      i = stop + 2;
+    }
+    if (!close.length) return i;
+  }
+  return -1;
+}
+
 function scan(text: string): ScanResult {
   const tokens: Token[] = [];
   const diagnostics: AblaDiagnostic[] = [];
@@ -75,23 +105,10 @@ function scan(text: string): ScanResult {
       offset += 2;
       continue;
     }
-    if (character === '"') {
+    if (character === '"' || character === "'") {
       const begin = offset;
-      offset += 1;
-      let escaped = false;
-      let terminated = false;
-      while (offset < text.length) {
-        const current = text[offset] ?? "";
-        if (!escaped && current === '"') {
-          offset += 1;
-          terminated = true;
-          break;
-        }
-        if (!escaped && current === "\n") break;
-        if (!escaped && current === "\\") escaped = true;
-        else escaped = false;
-        offset += 1;
-      }
+      const end = literalEnd(text, begin);
+      offset = end < 0 ? text.length : end;
       tokens.push({
         kind: "string",
         text: text.slice(begin, offset),
@@ -100,7 +117,7 @@ function scan(text: string): ScanResult {
         depth,
         groupDepth,
       });
-      if (!terminated) {
+      if (end < 0) {
         diagnostics.push({
           code: "E_UNTERMINATED_STRING",
           message: "unterminated string literal",
@@ -170,6 +187,19 @@ function scan(text: string): ScanResult {
     });
   }
   return { tokens, diagnostics, matchingBraces };
+}
+
+/** Only query for an identifier token. Comments have no token and quoted text has a string token. */
+export function importCompletionContext(text: string, begin: number, offset: number, explicit: boolean): boolean {
+  if (begin === offset || (!explicit && offset - begin < 3)) return false;
+  const { tokens } = scan(text.slice(0, offset));
+  const token = tokens.at(-1);
+  const prev = tokens.at(-2);
+  if (token?.kind !== "identifier" || token.start !== begin || prev?.text === ".") return false;
+  if (explicit) return true;
+  if (!prev || declarationKinds.has(prev.text) || prev.text === "import") return false;
+  return /^(?:return|else|in|throw|[=({[,;!+*/%&|?^-])$/u.test(prev.text) ||
+    (token.depth > 0 && text.slice(prev.end, begin).includes("\n"));
 }
 
 function lineEnd(text: string, offset: number): number {
