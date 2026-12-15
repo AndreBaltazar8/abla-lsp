@@ -92,6 +92,32 @@ test('unrelated initialization errors are visible and never silently downgrade',
 });
 const real=process.env.ABLA_COMPILER_GRAPH;
 
+const renameCompiler = real ?? process.env.ABLA_COMPILER;
+test("prepareRename selects the requesting occurrence across files and within a file", {
+  skip: renameCompiler === undefined ? "set ABLA_COMPILER or ABLA_COMPILER_GRAPH" : false,
+  timeout: 60000,
+}, async context => {
+  const f = await fixture();
+  const server = new Server();
+  context.after(async () => {
+    await server.stop().catch(() => undefined);
+    await fs.rm(f.root, { recursive: true, force: true });
+  });
+  const text = 'import "./rates.ab"\nfun local(): int = 1\nfun main: int = "😀".size + hourly(7) + local()\n';
+  await fs.writeFile(f.file, text);
+  await fs.writeFile(path.join(f.root, "rates.ab"), "fun hourly(hours: int): int = hours * 6\n");
+  await server.start(f.root, { path: renameCompiler ?? "ablac" });
+  server.notify("textDocument/didOpen", { textDocument: { uri: f.uri, languageId: "abla", version: 1, text } });
+  for (const [line, name] of [[2, "hourly"], [2, "local"], [1, "local"]] as const) {
+    const character = text.split("\n")[line]!.indexOf(name);
+    const reply = await server.request("textDocument/prepareRename", {
+      textDocument: { uri: f.uri }, position: { line, character: character + 1 },
+    });
+    assert.equal(reply.error, undefined);
+    assert.deepEqual(reply.result, { start: { line, character }, end: { line, character: character + name.length } });
+  }
+});
+
 test('real graph LSP JSON construction lint is opt-in and exposes the compiler fix',{
  skip:real===undefined?'set ABLA_COMPILER_GRAPH':false,timeout:60000,
 },async context=>{

@@ -101,7 +101,7 @@ import {
   type RemoveDeadCodeRequest,
   type ToggleCompileTimeRequest,
 } from "./refactors.js";
-import { SyntaxAnalyzer } from "./source.js";
+import { identifierAt, SyntaxAnalyzer } from "./source.js";
 import { removeUnusedDeclaration, removeUnusedLocal, withPreview, type TextRemoval } from "./unused-fixes.js";
 import {
   applyStagedRecipe,
@@ -1898,9 +1898,13 @@ connection.languages.callHierarchy.onOutgoingCalls(async (params) => {
 
 connection.onPrepareRename(async (params: TextDocumentPositionParams): Promise<Range | null> => {
   await ensureCompilerFacts(params.textDocument.uri, true);
-  const resolved = index.prepareRename(params.textDocument.uri, params.position);
-  if (resolved === undefined) return null;
-  return new PositionMap(resolved.analysis.text).range(resolved.symbol.selectionRange);
+  if (index.prepareRename(params.textDocument.uri, params.position) === undefined) return null;
+  // The range belongs to the requesting document, even for an imported declaration.
+  const analysis = index.document(params.textDocument.uri);
+  if (analysis === undefined) return null;
+  const positions = new PositionMap(analysis.text);
+  const occurrence = identifierAt(analysis, positions.offset(params.position));
+  return occurrence === undefined ? null : positions.range(occurrence.range);
 });
 
 connection.onRenameRequest(async (params: RenameParams): Promise<WorkspaceEdit> => {
