@@ -20,6 +20,8 @@ import {
   isTestProgram,
   inferredTypeHints,
   namedArgumentIndex,
+  missingNamedArgument,
+  parameterNameHints,
   organizeImports,
   signatureMarkdown,
   symbolSignature,
@@ -52,6 +54,27 @@ test("call arguments retain top-level offsets through nested syntax", () => {
     ],
   );
   assert.deepEqual(callArgumentOffsets("empty()", 5), []);
+});
+
+test("leading comments belong to neither the argument label nor the hint position", () => {
+  const names = ["quantity", "unit", "shipping"];
+  for (const comment of ["/* delivery */ ", "/* outer /* , */ ) */ ", "// delivery, )\n  "]) {
+    const text = `price(${comment}quantity, ${comment}shipping = 3)`;
+    assert.deepEqual(callArgumentOffsets(text, 5), [text.indexOf("quantity"), text.indexOf("shipping")]);
+    assert.deepEqual(parameterNameHints(text, 5, names), []);
+    assert.equal(namedArgumentIndex(text, 5, text.indexOf("3"), names), 2);
+    const open = text.slice(0, text.indexOf("3"));
+    assert.equal(namedArgumentIndex(open, 5, open.length, names), 2);
+    const missing = open + ")";
+    assert.deepEqual(missingNamedArgument(missing, open.length, open.length),
+      { name: "shipping", offset: open.indexOf("=") + 1, delimiter: open.length });
+    const positional = `price(quantity, ${comment}7)`;
+    assert.deepEqual(parameterNameHints(positional, 5, names), [{ offset: positional.indexOf("7"), label: "unit:" }]);
+  }
+  assert.deepEqual(callArgumentOffsets("price(/*empty*/)", 5), []);
+  assert.deepEqual(callArgumentOffsets("price(2, /* trailing */)", 5), [6]);
+  const next = "price(shipping = 3, /* typing";
+  assert.equal(namedArgumentIndex(next, 5, next.length, names), undefined);
 });
 
 test("signature context ignores commas and parentheses in strings, comments and nested collections", () => {

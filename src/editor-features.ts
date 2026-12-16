@@ -28,17 +28,16 @@ function scanCallArguments(text: string, nameEnd: number, through?: number): rea
   while (cursor < text.length && /\s/u.test(text[cursor] ?? "")) cursor += 1;
   if (text[cursor] !== "(") return [];
   cursor += 1;
-  while (cursor < text.length && /\s/u.test(text[cursor] ?? "")) cursor += 1;
-  if (text[cursor] === ")") return [];
-  const offsets: number[] = [cursor];
+  const offsets: number[] = [];
+  let awaitingArgument = true;
   let parentheses = 0;
   let brackets = 0;
   let braces = 0;
   let quoted = false;
   let lineComment = false;
   let blockComment = 0;
-  const limit = through === undefined ? text.length : Math.min(through, text.length);
-  while (cursor < limit) {
+  const limit = through ?? text.length;
+  while (cursor < text.length && (cursor < limit || (awaitingArgument && cursor === limit))) {
     const character = text[cursor] ?? "";
     const next = text[cursor + 1] ?? "";
     if (lineComment) {
@@ -66,6 +65,17 @@ function scanCallArguments(text: string, nameEnd: number, through?: number): rea
       cursor += 2;
       continue;
     }
+    // Record the first token after whitespace and comments, including a
+    // string or nested expression beginning right at the cursor.
+    if (awaitingArgument) {
+      if (/\s/u.test(character)) {
+        cursor += 1;
+        continue;
+      }
+      if (character === ")") return through === undefined ? offsets : [];
+      offsets.push(cursor);
+      awaitingArgument = false;
+    }
     if (character === '"' && text[cursor - 1] !== "\\") {
       quoted = !quoted;
       cursor += 1;
@@ -84,14 +94,12 @@ function scanCallArguments(text: string, nameEnd: number, through?: number): rea
     else if (character === "{") braces += 1;
     else if (character === "}") braces = Math.max(0, braces - 1);
     else if (character === "," && parentheses === 0 && brackets === 0 && braces === 0) {
-      cursor += 1;
-      while (cursor < text.length && /\s/u.test(text[cursor] ?? "")) cursor += 1;
-      if (text[cursor] !== ")") offsets.push(cursor);
-      continue;
+      awaitingArgument = true;
     }
     cursor += 1;
   }
-  return through === undefined ? [] : offsets;
+  // Inside a leading comment the previous argument's label no longer applies.
+  return through === undefined || awaitingArgument ? [] : offsets;
 }
 
 export function callContext(text: string, offset: number): CallContext | undefined {

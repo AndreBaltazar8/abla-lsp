@@ -50,6 +50,49 @@ test("real compiler: parameter hints skip named arguments and same-named variabl
   assert.deepEqual(at(7), [": int", "x:"]);
 });
 
+test("real compiler: leading comments preserve named signatures and positional hint locations", {
+  skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
+  timeout: 90_000,
+}, async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-lsp-comments-"));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "main.ab");
+  const lines = [
+    "fun price(quantity: int, unit: int = 5, shipping: int = 0): int = quantity * unit + shipping",
+    "fun main {",
+    "    price(2, /* delivery */ shipping = 3)",
+    "    price(2, /* delivery /* nested */ cost */ shipping = 3)",
+    "    price(2, // delivery",
+    "        shipping = 3)",
+    "    price(2, /* unit price */ 7)",
+    "}", "",
+  ] as const;
+  const text = lines.join("\n");
+  await fs.writeFile(file, text);
+  const uri = pathToFileURL(file).href;
+  const client = await connect(context, root, uri, text);
+  const textDocument = { uri };
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const reply = await client.request("textDocument/inlayHint", {
+      textDocument, range: { start: { line: 0, character: 0 }, end: { line: lines.length - 1, character: 0 } },
+    });
+    const hints = reply.result as Array<{ label: string; position: { line: number; character: number } }> | null;
+    if (hints?.some(h => h.label === "quantity:")) {
+      assert.deepEqual(hints.filter(h => h.label === "unit:").map(h => h.position),
+        [{ line: 6, character: lines[6].indexOf("7") }]);
+      for (const line of [2, 3, 5] as const) {
+        const position = { line, character: lines[line].indexOf("3") };
+        const help = (await client.request("textDocument/signatureHelp", { textDocument, position })).result as SignatureHelp;
+        assert.equal(help.activeParameter, 2, lines[line]);
+        assert.equal(help.signatures[0]?.activeParameter, 2, lines[line]);
+      }
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  assert.fail("no compiler-backed argument hints");
+});
+
 test("real compiler: signature help follows a reordered label before the call is closed", {
   skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
   timeout: 90_000,
