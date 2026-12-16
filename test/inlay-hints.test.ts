@@ -183,6 +183,68 @@ test("real compiler: generic signature help requires a known generic declaration
   }
 });
 
+const pairHeader = [
+  "fun <A, B> pair(left: A, right: B): A = left",
+  "fun price(quantity: int, unit: int = 5, shipping: int = 0): int = quantity * unit + shipping",
+  "fun cost(sale: bool, large: bool, cents: int): int = cents",
+  "fun main {",
+];
+
+for (const partial of [false, true]) {
+  test("real compiler: generic commas preserve outer arguments " + (partial ? "while typing" : "and hints"), {
+    skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
+    timeout: 90_000,
+  }, async (context) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-lsp-commas-"));
+    context.after(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, "main.ab");
+    const cases = (partial ? [
+      ['price(pair(2, "tea"), |', 1, "unit"],
+      ['price(pair<int, string>(2, "tea"), |', 1, "unit"],
+    ] as const : [
+      ['price(pair(2, "tea"), |7, 3)', 1, "unit"],
+      ['price(pair<int, string>(2, "tea"), |7, 3)', 1, "unit"],
+      ['price(pair<int, array<string>>(2, ["tea"]), |7, 3)', 1, "unit"],
+      ['price(pair<int, string>(2, "tea"), shipping = 3, unit = |7)', 1, "unit"],
+      ['price(pair<int, string>(2, "tea"), |7)', 1, "unit"],
+      ['price(pair<int, string>(2, "tea"), 7, |3)', 2, "shipping"],
+      ['price(pair<int, string>(2, |"tea"), 7, 3)', 1, "right"],
+      ["cost(2 < 3, |4 > (2), 7)", 1, "large"],
+      ["cost(2<3, |4>(2), 7)", 1, "large"],
+    ] as const);
+    const lines = [...pairHeader, ...cases.map(([call]) => call.replace("|", "")), "}", ""];
+    const text = lines.join("\n");
+    await fs.writeFile(file, text);
+    const uri = pathToFileURL(file).href;
+    const client = await connect(context, root, uri, text);
+    const textDocument = { uri };
+    for (const [i, [call, expected, label]] of cases.entries()) {
+      const position = { line: pairHeader.length + i, character: call.indexOf("|") };
+      const ask = async () => (await client.request("textDocument/signatureHelp", { textDocument, position })).result as SignatureHelp | null;
+      let help = await ask();
+      for (let attempt = 0; i === 0 && !help?.signatures[0]?.parameters && attempt < 20; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 300));
+        help = await ask();
+      }
+      assert.equal(help?.activeParameter, expected, call);
+      assert.equal(help?.signatures[0]?.activeParameter, expected, call);
+      assert.ok(String(help?.signatures[0]?.parameters?.[expected]?.label).startsWith(label + ":"), call);
+    }
+    if (partial) return;
+    const hints = (await client.request("textDocument/inlayHint", {
+      textDocument, range: { start: { line: 0, character: 0 }, end: { line: lines.length - 1, character: 0 } },
+    })).result as Array<{ label: string; position: { line: number; character: number } }>;
+    for (const [i, [call]] of cases.entries()) {
+      const line = pairHeader.length + i;
+      const source = call.replace("|", "");
+      const expected: [string, string][] = source.startsWith("cost") ? [["large:", "4"], ["cents:", "7"]]
+        : source.includes("=") ? [] : source.endsWith(", 3)") ? [["unit:", "7"], ["shipping:", "3"]] : [["unit:", "7"]];
+      assert.deepEqual(hints.filter(h => h.position.line === line && ["unit:", "shipping:", "large:", "cents:"].includes(h.label))
+        .map(h => [h.label, h.position.character]), expected.map(([label, token]) => [label, source.indexOf(token)]), call);
+    }
+  });
+}
+
 test("real compiler: signature help lists every overload for a call being typed", {
   skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
   timeout: 90_000,

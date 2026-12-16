@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   callContext,
+  genericOpenings,
   conformingArms,
   bindingType,
   enumCaseSymbols,
@@ -27,6 +28,23 @@ import {
   symbolSignature,
 } from "../src/editor-features.js";
 import type { AblaSymbol, DocumentAnalysis } from "../src/model.js";
+
+test("generic commas require adjacent syntax and a matching declaration in both scans", () => {
+  for (const [expression, count] of [
+    ["pair<int, array<string>>(2, xs)", 2],
+    ["pair <x, y>(z)", 3],
+    ["pair<x, y> (z)", 3],
+    ["pair<x, y, z>(w)", 4],
+    ["unknown<x, y>(z)", 3],
+    ["x<y, z>(w)", 3],
+    ["pair<x, y", 3],
+  ] as const) {
+    const text = `price(${expression}, 7)`;
+    const opening = genericOpenings(text, call => call.name === "pair" && call.explicit?.arity === 2);
+    assert.equal(callContext(text, text.length - 1, opening)?.activeParameter, count - 1, expression);
+    assert.equal(callArgumentOffsets(text, 5, opening).length, count, expression);
+  }
+});
 
 test("signature context tracks nested calls and active arguments", () => {
   const text = "render(title, format(value, 2), ";

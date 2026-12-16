@@ -18,13 +18,13 @@ export interface CallContext {
   readonly explicit?: { readonly opening: number; readonly arity: number };
 }
 
-export function callArgumentOffsets(text: string, nameEnd: number): readonly number[] {
-  return scanCallArguments(text, nameEnd);
+export function callArgumentOffsets(text: string, nameEnd: number, opening?: GenericOpening): readonly number[] {
+  return scanCallArguments(text, nameEnd, undefined, opening);
 }
 
 // Signature help only needs argument starts through the cursor. Inlay hints
 // and edits still require a matching closing parenthesis.
-function scanCallArguments(text: string, nameEnd: number, through?: number): readonly number[] {
+function scanCallArguments(text: string, nameEnd: number, through?: number, opening?: GenericOpening): readonly number[] {
   let cursor = nameEnd;
   while (cursor < text.length && /\s/u.test(text[cursor] ?? "")) cursor += 1;
   if (text[cursor] !== "(") return [];
@@ -86,6 +86,10 @@ function scanCallArguments(text: string, nameEnd: number, through?: number): rea
       cursor += 1;
       continue;
     }
+    if (character === "<") {
+      const start = opening?.(cursor);
+      if (start !== undefined) { cursor = start; continue; }
+    }
     if (character === "(") parentheses += 1;
     else if (character === ")") {
       if (parentheses === 0 && brackets === 0 && braces === 0) return offsets;
@@ -129,7 +133,46 @@ function genericCallee(text: string, opening: number): { end: number; arity: num
   return undefined;
 }
 
-export function callContext(text: string, offset: number): CallContext | undefined {
+function callAt(text: string, cursor: number): CallContext | undefined {
+  const generic = text[cursor - 1] === ">" ? genericCallee(text, cursor) : undefined;
+  let nameEnd = generic?.end ?? cursor;
+  if (!generic) {
+    while (nameEnd > 0 && /\s/.test(text[nameEnd - 1] ?? "")) nameEnd -= 1;
+  }
+  let nameBegin = nameEnd;
+  while (nameBegin > 0 && /[A-Za-z0-9_.]/.test(text[nameBegin - 1] ?? "")) {
+    nameBegin -= 1;
+  }
+  const qualified = text.slice(nameBegin, nameEnd);
+  const name = qualified.slice(qualified.lastIndexOf(".") + 1);
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !["if", "while", "for", "when"].includes(name)) {
+    return { name, nameOffset: nameEnd - name.length, activeParameter: 0,
+      ...(generic && { explicit: { opening: cursor, arity: generic.arity } }) };
+  }
+  return undefined;
+}
+
+type GenericOpening = (less: number) => number | undefined;
+
+// Index adjacent type lists once per request. A balanced comparison can
+// look identical, so only skip a span after checking the declaration.
+export function genericOpenings(text: string, known: (call: CallContext) => boolean): GenericOpening {
+  let spans: Map<number, CallContext> | undefined;
+  return less => {
+    if (text[less] !== "<") return undefined;
+    if (!spans) {
+      spans = new Map();
+      for (const match of text.matchAll(/>\(/gu)) {
+        const call = callAt(text, match.index + 1);
+        if (call?.explicit) spans.set(call.nameOffset + call.name.length, call);
+      }
+    }
+    const call = spans.get(less);
+    return call && known(call) ? call.explicit?.opening : undefined;
+  };
+}
+
+export function callContext(text: string, offset: number, opening?: GenericOpening): CallContext | undefined {
   const stack: Array<{ opening: string; call?: CallContext & { activeParameter: number } }> = [];
   let cursor = 0;
   let quoted = false;
@@ -149,24 +192,14 @@ export function callContext(text: string, offset: number): CallContext | undefin
     } else if (character === '"') quoted = true;
     else if (character === "/" && next === "/") { lineComment = true; cursor += 1; }
     else if (character === "/" && next === "*") { blockComment = 1; cursor += 1; }
-    else if (character === "(" || character === "[" || character === "{") {
+    else if (character === "<" && stack.at(-1)?.call) {
+      const start = opening?.(cursor);
+      if (start !== undefined) cursor = start - 1;
+    } else if (character === "(" || character === "[" || character === "{") {
       const group: (typeof stack)[number] = { opening: character };
       if (character === "(") {
-        const generic = text[cursor - 1] === ">" ? genericCallee(text, cursor) : undefined;
-        let nameEnd = generic?.end ?? cursor;
-        if (!generic) {
-          while (nameEnd > 0 && /\s/.test(text[nameEnd - 1] ?? "")) nameEnd -= 1;
-        }
-        let nameBegin = nameEnd;
-        while (nameBegin > 0 && /[A-Za-z0-9_.]/.test(text[nameBegin - 1] ?? "")) {
-          nameBegin -= 1;
-        }
-        const qualified = text.slice(nameBegin, nameEnd);
-        const name = qualified.slice(qualified.lastIndexOf(".") + 1);
-        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !["if", "while", "for", "when"].includes(name)) {
-          group.call = { name, nameOffset: nameEnd - name.length, activeParameter: 0,
-            ...(generic && { explicit: { opening: cursor, arity: generic.arity } }) };
-        }
+        const call = callAt(text, cursor);
+        if (call) group.call = call;
       }
       stack.push(group);
     } else if (character === ")" || character === "]" || character === "}") {
@@ -381,8 +414,9 @@ export function namedArgumentIndex(
   nameEnd: number,
   offset: number,
   labels: readonly string[],
+  opening?: GenericOpening,
 ): number | undefined {
-  const starts = scanCallArguments(text, nameEnd, offset).filter((start) => start <= offset);
+  const starts = scanCallArguments(text, nameEnd, offset, opening).filter((start) => start <= offset);
   const start = starts.at(-1);
   if (start === undefined) return undefined;
   const named = /^([A-Za-z_][A-Za-z0-9_]*)\s*(?::|=(?!=))/u.exec(text.slice(start, start + 120));
@@ -760,9 +794,10 @@ export function parameterNameHints(
   text: string,
   nameEnd: number,
   parameterNames: readonly string[],
+  opening?: GenericOpening,
 ): readonly { readonly offset: number; readonly label: string }[] {
   const hints: { offset: number; label: string }[] = [];
-  const starts = callArgumentOffsets(text, nameEnd);
+  const starts = callArgumentOffsets(text, nameEnd, opening);
   for (let argument = 0; argument < starts.length && argument < parameterNames.length; argument += 1) {
     const offset = starts[argument];
     const name = parameterNames[argument];

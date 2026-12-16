@@ -67,6 +67,7 @@ import {
   inferredReturnHints,
   parameterNameHints,
   callContext,
+  genericOpenings,
   foldingRanges,
   formatDocument,
   replaceDocument,
@@ -1257,15 +1258,7 @@ function dedupeSignatures<T extends { label: string; parameters?: unknown }>(sig
   return [...seen.values()];
 }
 
-connection.onSignatureHelp(async (params) => {
-  if (!(await ensureCompilerFacts(params.textDocument.uri))) return null;
-  const analysis = index.document(params.textDocument.uri);
-  if (analysis === undefined) return null;
-  const offset = new PositionMap(analysis.text).offset(params.position);
-  const found = callContext(analysis.text, offset);
-  if (found === undefined) return null;
-  let context: CallContext = found;
-  const navigation = navigationIndex(analysis.uri);
+function callCandidates(analysis: DocumentAnalysis, navigation: WorkspaceIndex, context: CallContext) {
   const resolvedCall = navigation.resolve(analysis.uri, new PositionMap(analysis.text).position(context.nameOffset));
   if (resolvedCall !== undefined && resolvedCall.symbol.kind !== "function" && resolvedCall.symbol.kind !== "class") return null;
   // Not resolved (a call being typed does not parse, so the compiler has no row for it): what a call of that name could be. After
@@ -1278,7 +1271,7 @@ connection.onSignatureHelp(async (params) => {
   const siblings = ({ symbol, analysis }: ResolvedSymbol): AblaSymbol[] => [symbol, ...analysis.symbols.filter((other) =>
     other.id !== symbol.id && other.kind === symbol.kind && other.name === symbol.name &&
     other.uri === symbol.uri && other.containerId === symbol.containerId)];
-  let candidates = resolvedCall === undefined ? navigation.documents().flatMap((doc) => doc.symbols.filter(couldBeCalled)) : siblings(resolvedCall);
+  const candidates = resolvedCall === undefined ? navigation.documents().flatMap((doc) => doc.symbols.filter(couldBeCalled)) : siblings(resolvedCall);
   if (context.explicit) {
     // Older compilers leave explicit calls unresolved, as does a call still
     // being typed. Only fall back to a unique declaration in this document.
@@ -1291,13 +1284,30 @@ connection.onSignatureHelp(async (params) => {
     if (!parameters || parameters.split(",").length !== context.explicit.arity) return null;
   }
   if (candidates.length === 0) return null;
+  return { candidates, resolvedCall };
+}
+
+connection.onSignatureHelp(async (params) => {
+  if (!(await ensureCompilerFacts(params.textDocument.uri))) return null;
+  const analysis = index.document(params.textDocument.uri);
+  if (analysis === undefined) return null;
+  const offset = new PositionMap(analysis.text).offset(params.position);
+  const navigation = navigationIndex(analysis.uri);
+  const opening = genericOpenings(analysis.text, call => callCandidates(analysis, navigation, call) !== null);
+  const found = callContext(analysis.text, offset, opening);
+  if (found === undefined) return null;
+  let context: CallContext = found;
+  const match = callCandidates(analysis, navigation, context);
+  if (!match) return null;
+  let { candidates } = match;
+  const { resolvedCall } = match;
   if (resolvedCall === undefined) {
     // The overloads that have a parameter at the argument being typed come first.
     const fits = (symbol: AblaSymbol): boolean => (symbol.parameters?.length ?? 0) > context.activeParameter;
     candidates = [...candidates.filter(fits), ...candidates.filter((symbol) => !fits(symbol))];
   }
   const labels = candidates[0]?.parameters?.map((parameter) => parameter.label) ?? [];
-  const named = namedArgumentIndex(analysis.text, context.explicit?.opening ?? context.nameOffset + context.name.length, offset, labels);
+  const named = namedArgumentIndex(analysis.text, context.explicit?.opening ?? context.nameOffset + context.name.length, offset, labels, opening);
   if (named !== undefined) context = { ...context, activeParameter: named };
   return {
     activeSignature: 0,
@@ -1396,6 +1406,7 @@ connection.languages.inlayHint.on(async (params) => {
   const requestedStart = positions.offset(params.range.start);
   const requestedEnd = positions.offset(params.range.end);
   const hints: InlayHint[] = [];
+  const opening = genericOpenings(analysis.text, call => callCandidates(analysis, index, call) !== null);
   for (const occurrence of analysis.occurrences) {
     if (
       occurrence.declarationId === undefined ||
@@ -1419,7 +1430,7 @@ connection.languages.inlayHint.on(async (params) => {
       )
       .sort((left, right) => left.selectionRange.start - right.selectionRange.start);
     if (parameters.length === 0) continue;
-    for (const hint of parameterNameHints(analysis.text, occurrence.range.end, parameters.map((parameter) => parameter.name))) {
+    for (const hint of parameterNameHints(analysis.text, occurrence.range.end, parameters.map((parameter) => parameter.name), opening)) {
       hints.push({
         position: positions.position(hint.offset),
         label: hint.label,
