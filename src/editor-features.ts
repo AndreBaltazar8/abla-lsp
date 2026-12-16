@@ -15,6 +15,7 @@ export interface CallContext {
   readonly name: string;
   readonly nameOffset: number;
   readonly activeParameter: number;
+  readonly explicit?: { readonly opening: number; readonly arity: number };
 }
 
 export function callArgumentOffsets(text: string, nameEnd: number): readonly number[] {
@@ -102,8 +103,34 @@ function scanCallArguments(text: string, nameEnd: number, through?: number): rea
   return through === undefined || awaitingArgument ? [] : offsets;
 }
 
+// A possible adjacent name<...>(, restricted to identifiers and nested lists.
+// The server still needs a matching generic declaration before offering help.
+function genericCallee(text: string, opening: number): { end: number; arity: number } | undefined {
+  let depth = 1;
+  let arity = 1;
+  for (let i = opening - 2; i >= 0; i--) {
+    const next = text[i + 1] ?? "";
+    if (text[i] === " " || text[i] === "\t") {
+      while (text[i] === " " || text[i] === "\t") i--;
+      if (text[i] !== ",") return undefined;
+    }
+    const ch = text[i] ?? "";
+    if (ch === ">") {
+      if (!/[>,]/u.test(next)) return undefined;
+      depth++;
+    } else if (ch === "<" || ch === ",") {
+      if (!/[A-Za-z_]/u.test(next)) return undefined;
+      if (ch === "<") {
+        depth--;
+        if (depth === 0) return { end: i, arity };
+      } else if (depth === 1) arity++;
+    } else if (!/[A-Za-z0-9_]/u.test(ch)) return undefined;
+  }
+  return undefined;
+}
+
 export function callContext(text: string, offset: number): CallContext | undefined {
-  const stack: Array<{ opening: string; call?: { name: string; nameOffset: number; activeParameter: number } }> = [];
+  const stack: Array<{ opening: string; call?: CallContext & { activeParameter: number } }> = [];
   let cursor = 0;
   let quoted = false;
   let lineComment = false;
@@ -125,8 +152,11 @@ export function callContext(text: string, offset: number): CallContext | undefin
     else if (character === "(" || character === "[" || character === "{") {
       const group: (typeof stack)[number] = { opening: character };
       if (character === "(") {
-        let nameEnd = cursor;
-        while (nameEnd > 0 && /\s/.test(text[nameEnd - 1] ?? "")) nameEnd -= 1;
+        const generic = text[cursor - 1] === ">" ? genericCallee(text, cursor) : undefined;
+        let nameEnd = generic?.end ?? cursor;
+        if (!generic) {
+          while (nameEnd > 0 && /\s/.test(text[nameEnd - 1] ?? "")) nameEnd -= 1;
+        }
         let nameBegin = nameEnd;
         while (nameBegin > 0 && /[A-Za-z0-9_.]/.test(text[nameBegin - 1] ?? "")) {
           nameBegin -= 1;
@@ -134,7 +164,8 @@ export function callContext(text: string, offset: number): CallContext | undefin
         const qualified = text.slice(nameBegin, nameEnd);
         const name = qualified.slice(qualified.lastIndexOf(".") + 1);
         if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !["if", "while", "for", "when"].includes(name)) {
-          group.call = { name, nameOffset: nameEnd - name.length, activeParameter: 0 };
+          group.call = { name, nameOffset: nameEnd - name.length, activeParameter: 0,
+            ...(generic && { explicit: { opening: cursor, arity: generic.arity } }) };
         }
       }
       stack.push(group);

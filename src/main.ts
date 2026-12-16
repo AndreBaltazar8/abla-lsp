@@ -1279,6 +1279,17 @@ connection.onSignatureHelp(async (params) => {
     other.id !== symbol.id && other.kind === symbol.kind && other.name === symbol.name &&
     other.uri === symbol.uri && other.containerId === symbol.containerId)];
   let candidates = resolvedCall === undefined ? navigation.documents().flatMap((doc) => doc.symbols.filter(couldBeCalled)) : siblings(resolvedCall);
+  if (context.explicit) {
+    // Older compilers leave explicit calls unresolved, as does a call still
+    // being typed. Only fall back to a unique declaration in this document.
+    const candidate = candidates[0];
+    if (!candidate || candidates.length !== 1 || candidate.name !== context.name) return null;
+    if (!resolvedCall && (member || candidate.uri !== analysis.uri ||
+        analysis.symbols.some(symbol => symbol.name === candidate.name && symbol.id !== candidate.id))) return null;
+    const header = candidate.signature?.split("(", 1)[0] ?? "";
+    const parameters = /\b(?:fun\s+|class\s+\w+)<([^<>]+)>/u.exec(header)?.[1];
+    if (!parameters || parameters.split(",").length !== context.explicit.arity) return null;
+  }
   if (candidates.length === 0) return null;
   if (resolvedCall === undefined) {
     // The overloads that have a parameter at the argument being typed come first.
@@ -1286,7 +1297,7 @@ connection.onSignatureHelp(async (params) => {
     candidates = [...candidates.filter(fits), ...candidates.filter((symbol) => !fits(symbol))];
   }
   const labels = candidates[0]?.parameters?.map((parameter) => parameter.label) ?? [];
-  const named = namedArgumentIndex(analysis.text, context.nameOffset + context.name.length, offset, labels);
+  const named = namedArgumentIndex(analysis.text, context.explicit?.opening ?? context.nameOffset + context.name.length, offset, labels);
   if (named !== undefined) context = { ...context, activeParameter: named };
   return {
     activeSignature: 0,

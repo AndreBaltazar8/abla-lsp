@@ -125,6 +125,64 @@ test("real compiler: signature help follows a reordered label before the call is
   assert.fail("no compiler-backed price signature");
 });
 
+test("real compiler: generic signature help requires a known generic declaration", {
+  skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
+  timeout: 90_000,
+}, async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-lsp-generic-"));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "main.ab");
+  const cases = [
+    ["choose(1, |2)", "choose", 1],
+    ["choose<int>(1, |2)", "choose", 1],
+    ["choose<array<int>>([1], |[2])", "choose", 1],
+    ["choose<int>(right = |2, left = 1)", "choose", 1],
+    ["Box<int>(1, |2)", "Box", 1],
+    ["Box<array<int>>([1], |2)", "Box", 1],
+    ["pair<array<int>, string>([1], |\"x\")", "pair", 1],
+    ["twice(choose<int>(1, |2))", "choose", 1],
+    ["val comparison = 3 > (|1 + 1)", null, null],
+    ["twice<int>(|1)", null, null],
+    ["caption<int>(|)", null, null],
+    ["unknown<int>(|1)", null, null],
+    ["hidden<int>(|1)", null, null],
+    ["choose<int, int>(|1, 2)", null, null],
+    ["Box<int>(1, |", "Box", 1],
+    ["choose<int>(1, |", "choose", 1],
+  ] as const;
+  const header = [
+    "fun <T> choose(left: T, right: T): T = left",
+    "fun <A, B> pair(left: A, right: B): A = left",
+    "fun <T> hidden(value: T): T = value",
+    'fun caption(value: string = "fun <T>"): string = value',
+    "class Box<T>(val item: T, val count: int)",
+    "fun twice(n: int): int = n + n",
+    "fun main {",
+    "    val hidden = 1",
+  ];
+  const text = [...header, ...cases.map(([line]) => line.replace("|", "")), "}", ""].join("\n");
+  await fs.writeFile(file, text);
+  const uri = pathToFileURL(file).href;
+  const client = await connect(context, root, uri, text);
+  for (const [index, [call, name, parameter]] of cases.entries()) {
+    const position = { line: header.length + index, character: call.indexOf("|") };
+    const ask = async () => (await client.request("textDocument/signatureHelp", {
+      textDocument: { uri }, position,
+    })).result as SignatureHelp | null;
+    let help = await ask();
+    for (let attempt = 0; index === 0 && !help?.signatures[0]?.parameters && attempt < 20; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      help = await ask();
+    }
+    if (name === null) assert.equal(help, null, call);
+    else {
+      assert.ok(help?.signatures[0]?.label.includes(name), call);
+      assert.equal(help?.activeParameter, parameter, call);
+      assert.equal(help?.signatures[0]?.activeParameter, parameter, call);
+    }
+  }
+});
+
 test("real compiler: signature help lists every overload for a call being typed", {
   skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
   timeout: 90_000,

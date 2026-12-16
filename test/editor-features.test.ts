@@ -42,6 +42,17 @@ test("signature context tracks nested calls and active arguments", () => {
   });
 });
 
+test("generic signature help locates the callee and the argument list separately", () => {
+  const text = "outer(choose<array<int>>(right = 2, left = ";
+  const call = callContext(text, text.length);
+  assert.equal(call?.name, "choose");
+  assert.equal(call?.nameOffset, text.indexOf("choose"));
+  assert.equal(call?.activeParameter, 1);
+  for (const other of ["a < b > (", "a<b> (", "a <b>(", "a<>(", "a<x + y>(", "a<x>>(", "a<x,>(", "a<1>(", "a<x y>("]) {
+    assert.equal(callContext(other, other.length), undefined, other);
+  }
+});
+
 test("call arguments retain top-level offsets through nested syntax", () => {
   const text = 'render(title, format(value, 2), { "comma, text" }, final)';
   assert.deepEqual(
