@@ -11,6 +11,8 @@ import {
   type CompilerCloseDocumentParams,
   type CompilerDocumentParams,
   type CompilerInitializeParams,
+  type CompilerOwnershipParams,
+  type CompilerOwnershipResult,
   type CompilerInitializeResult,
   type CompilerMethod,
   type CompilerRequest,
@@ -29,7 +31,7 @@ import {
   type CompilerImportable,
   type CompilerHierarchyMethod,
 } from "./compiler-protocol.js";
-import { normalizeCompilerSnapshot, Utf8OffsetMap, compilerUriKey, normalizePending } from "./encoding.js";
+import { normalizeCompilerSnapshot, normalizeDiagnostics, Utf8OffsetMap, compilerUriKey, normalizePending } from "./encoding.js";
 
 interface PendingRequest {
   readonly resolve: (value: unknown) => void;
@@ -210,6 +212,17 @@ export class CompilerClient {
     this.#sourceRevision = merged.revision;
     this.#remember(merged, fields);
     return merged;
+  }
+
+  async ownership(params: CompilerOwnershipParams): Promise<CompilerOwnershipResult> {
+    const reply = await this.request<CompilerOwnershipResult>("query/ownership", params);
+    if (reply.phase !== "ownership" || reply.uri !== params.uri || reply.version !== params.version ||
+        reply.revision !== params.revision || reply.revision !== this.#sourceRevision) {
+      throw new CompilerProtocolError("stale_revision", "ownership reply does not match the saved document");
+    }
+    if (!reply.checked) return reply;
+    const diagnostics = normalizeDiagnostics(reply.diagnostics, this.#source(params.uri).map, key => this.#sources.get(key)?.map);
+    return { ...reply, diagnostics };
   }
 
   async definition(params: CompilerPositionParams, signal?: AbortSignal): Promise<CompilerQueryResult<AblaSymbol | null>> {

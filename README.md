@@ -14,6 +14,12 @@ safe whitespace formatting, import organization, and import links. If the
 compiler is unavailable it restarts with bounded backoff and keeps a clearly
 labelled, conservative syntax mode available.
 
+With a compiler that offers `analysis-ownership-v1`, saving a file adds ownership
+diagnostics for its functions and methods, including nested closures. Editing a
+file or changing a watched dependency clears those findings until the next save.
+If the compiler has no current typed bodies, the server logs “ownership not
+checked yet”. Global initializers and compile-time code are outside this check.
+
 With a compiler that exports documentation metadata, hover shows the exact
 source signature and doc comment, including imported standard-library symbols.
 Completion items include doc comments, and signature help uses the compiler's

@@ -96,7 +96,19 @@ export interface CompilerQueryResult<Value> extends Pick<CompilerGraphMetadata, 
   readonly sources?: readonly { readonly uri: string; readonly text: string }[];
 }
 
+export interface CompilerOwnershipParams {
+  readonly uri: string;
+  readonly version: number;
+  readonly revision: string;
+}
+
+export type CompilerOwnershipResult = CompilerOwnershipParams & { readonly phase: "ownership" } & (
+  | { readonly checked: true; readonly diagnostics: readonly AblaDiagnostic[] }
+  | { readonly checked: false; readonly message: string }
+);
+
 export interface CompilerInitializeParams {
+  readonly ownershipOnSave?: boolean;
   readonly workspaceRoots: readonly string[];
   readonly clientName: string;
   readonly clientVersion: string;
@@ -171,6 +183,7 @@ export type CompilerMethod =
   | "query/members"
   | "query/importable"
   | "query/missingImports"
+  | "query/ownership"
   | "refactor/validate"
   | "format"
   | "query/resolve"

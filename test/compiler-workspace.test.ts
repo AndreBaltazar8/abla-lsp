@@ -211,3 +211,32 @@ test("a pending full-fact consumer upgrades the refresh instead of fetching both
     assert.equal(fake.analyses.length, 1); assert.equal(fake.analyses[0]?.fields, undefined);
   } finally { workspace.dispose(); }
 });
+
+test("ownership layer ignores unsupported compilers and drops a save overtaken by a dependency edit", async () => {
+  const started = deferred(), release = deferred();
+  const fake = Object.assign(new FakeTransport(), {
+    async ownership(params: { uri: string; version: number; revision: string }) {
+      started.resolve();
+      await release.promise;
+      return { ...params, phase: "ownership", checked: true, diagnostics: [] } as const;
+    },
+  });
+  const old = new CompilerWorkspace(fake, { roots: [], capabilities, accept() {} });
+  assert.equal(await old.savedOwnership(uri, 0), undefined);
+  assert.equal(fake.analyses.length, 0);
+  old.dispose();
+  const accepted: string[] = [];
+  const worker = new CompilerWorkspace(fake, { roots: [], capabilities: [...capabilities, "analysis-ownership-v1"],
+    accept: snapshot => accepted.push(snapshot.revision) });
+  try {
+    await worker.update("open", { uri, version: 1, text: fake.text });
+    await worker.ensure(uri);
+    const save = worker.savedOwnership(uri, 1);
+    await started.promise;
+    assert.deepEqual(accepted, ["1"]);
+    assert.equal(fake.analyses.length, 1);
+    worker.invalidate();
+    release.resolve();
+    assert.equal(await save, undefined);
+  } finally { release.resolve(); worker.dispose(); }
+});

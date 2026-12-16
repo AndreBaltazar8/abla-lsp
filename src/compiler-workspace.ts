@@ -10,7 +10,7 @@ import type { AblaSymbol } from "./model.js";
 import { compilerUriKey, Utf8OffsetMap } from "./encoding.js";
 
 type Transport = Pick<CompilerClient, "analyze" | "open" | "change" | "close" | "definition" | "hover" | "references"> &
-  Partial<Pick<CompilerClient, "hierarchy" | "resolve">>;
+  Partial<Pick<CompilerClient, "hierarchy" | "resolve" | "ownership">>;
 export type PositionValue = AblaSymbol | CompilerHover | readonly CompilerLocation[] | readonly AblaSymbol[] | null;
 export class SupersededAnalysis extends Error {
   constructor() { super("analysis was superseded by an edit or project switch"); }
@@ -56,6 +56,7 @@ export async function compilerScope(
 /** One serial compiler worker; cancelled editor replies do not cancel compiler CPU work. */
 export class CompilerWorkspace {
   readonly graph: boolean;
+  readonly ownershipOnSave: boolean;
   readonly queries: boolean;
   /** query/supertypes, query/subtypes and query/implementations from sema's relationships (analysis-hierarchy-v1). */
   readonly hierarchy: boolean;
@@ -100,6 +101,7 @@ export class CompilerWorkspace {
     this.#log = options.log ?? (() => undefined);
     this.graph = options.capabilities.includes("module-graph-analysis-v1");
     if (this.graph && !options.capabilities.includes("no-eval-ct")) throw new Error("graph compiler lacks the no-evaluation capability");
+    this.ownershipOnSave = this.graph && options.capabilities.includes("analysis-ownership-v1");
     this.queries = this.graph && options.capabilities.includes("analysis-queries-v1");
     this.hierarchy = this.queries && options.capabilities.includes("analysis-hierarchy-v1");
     this.projected = this.graph && options.capabilities.includes("analysis-fields-v1");
@@ -129,6 +131,21 @@ export class CompilerWorkspace {
     }
     return query.call(this.#client, method, params, signal);
   }
+  async savedOwnership(uri: string, version: number) {
+    const query = this.#client.ownership?.bind(this.#client);
+    if (!this.ownershipOnSave || !query) return;
+    const epoch = this.#epoch;
+    return this.#serial(async () => {
+      // Finish the normal semantic refresh first. Never force typing on a replay.
+      const snapshot = this.#snapshotEpoch === epoch ? this.#snapshot :
+        await this.#refreshNow(this.#latestUri, false, false, epoch);
+      const document = snapshot?.documents.find(d => compilerUriKey(d.uri) === compilerUriKey(uri));
+      if (!snapshot || !document || document.version !== version || epoch !== this.#epoch) return;
+      const reply = await query({ uri: document.uri, version, revision: snapshot.revision });
+      return epoch === this.#epoch ? reply : undefined;
+    });
+  }
+
   get generation(): number { return this.#epoch; }
   dispose(): void {
     this.#disposed = true; this.#epoch += 1;

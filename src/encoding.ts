@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CompilerWorkspaceSnapshot, CompilerWireSnapshot, CompilerPendingDiagnostic } from "./compiler-protocol.js";
-import type { OffsetRange } from "./model.js";
+import type { AblaDiagnostic, OffsetRange } from "./model.js";
 
 /** Converts compiler-owned UTF-8 byte offsets into JavaScript/LSP UTF-16 offsets. */
 export class Utf8OffsetMap {
@@ -52,6 +52,28 @@ export class Utf8OffsetMap {
   }
 }
 
+export function normalizeDiagnostics(
+  diagnostics: readonly AblaDiagnostic[], offsets: Utf8OffsetMap, source: (key: string) => Utf8OffsetMap | undefined,
+): readonly AblaDiagnostic[] {
+  return diagnostics.map((diagnostic) => ({
+    ...diagnostic,
+    range: offsets.range(diagnostic.range),
+    ...(diagnostic.fixes === undefined ? {} : {
+      fixes: diagnostic.fixes.map((fix) => ({
+        ...fix,
+        edits: fix.edits.map((edit) => ({ ...edit, range: offsets.range(edit.range) })),
+      })),
+    }),
+    // A second place in a document the answer has no text for can't be placed in UTF-16: it is left out.
+    ...(diagnostic.related === undefined ? {} : {
+      related: diagnostic.related.flatMap((place) => {
+        const map = source(compilerUriKey(place.uri));
+        return map === undefined ? [] : [{ ...place, range: map.range(place.range) }];
+      }),
+    }),
+  }));
+}
+
 export function normalizeCompilerSnapshot(
   snapshot: CompilerWireSnapshot,
   sourceMaps?: ReadonlyMap<string, Utf8OffsetMap>,
@@ -77,23 +99,8 @@ export function normalizeCompilerSnapshot(
           ...occurrence,
           range: offsets.range(occurrence.range),
         })),
-        diagnostics: (document.diagnostics ?? []).map((diagnostic) => ({
-          ...diagnostic,
-          range: offsets.range(diagnostic.range),
-          ...(diagnostic.fixes === undefined ? {} : {
-            fixes: diagnostic.fixes.map((fix) => ({
-              ...fix,
-              edits: fix.edits.map((edit) => ({ ...edit, range: offsets.range(edit.range) })),
-            })),
-          }),
-          // A second place in a document the answer has no text for can't be placed in UTF-16: it is left out.
-          ...(diagnostic.related === undefined ? {} : {
-            related: diagnostic.related.flatMap((place) => {
-              const map = compilerUriKey(place.uri) === compilerUriKey(document.uri) ? offsets : maps.get(compilerUriKey(place.uri));
-              return map === undefined ? [] : [{ ...place, range: map.range(place.range) }];
-            }),
-          }),
-        })),
+        diagnostics: normalizeDiagnostics(document.diagnostics ?? [], offsets,
+          key => key === compilerUriKey(document.uri) ? offsets : maps.get(key)),
       };
     }),
   };

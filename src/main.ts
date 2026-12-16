@@ -392,12 +392,31 @@ function messageWithNotes(message: string, related: readonly { readonly location
   return `${message}\n${notes.join("\n")}`;
 }
 
+// A diagnostics push replaces the entire list. Keep saved findings separate
+// from the semantic index and preserve pending sites on every republish.
+const ownership = new Map<string, readonly AblaDiagnostic[]>();
+const saves = new Map<string, symbol>();
+
+function republish(uri: string): void {
+  const analysis = index.document(uri);
+  if (analysis?.authority === "compiler" && documents.get(uri)?.version === analysis.version) {
+    publishDiagnostics(analysis, compilerSnapshot?.pending?.filter(site => compilerUriKey(site.uri) === compilerUriKey(uri)));
+  }
+}
+
+function clearOwnership(): void {
+  for (const uri of ownership.keys()) {
+    ownership.delete(uri);
+    republish(uri);
+  }
+}
+
 function publishDiagnostics(analysis: DocumentAnalysis, pending: readonly CompilerPendingDiagnostic[] = []): void {
   const positions = new PositionMap(analysis.text);
   connection.sendDiagnostics({
     uri: analysis.uri,
     version: analysis.version,
-    diagnostics: [...analysis.diagnostics.map((diagnostic) => {
+    diagnostics: [...analysis.diagnostics.concat(ownership.get(analysis.uri) ?? []).map((diagnostic) => {
       const related = relatedLocations(diagnostic, analysis, positions);
       return {
         severity: diagnostic.severity === "warning" ? DiagnosticSeverity.Warning : DiagnosticSeverity.Error,
@@ -456,7 +475,7 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
   });
   return {
     capabilities: {
-      textDocumentSync: TextDocumentSyncKind.Incremental,
+      textDocumentSync: { openClose: true, change: TextDocumentSyncKind.Incremental, save: { includeText: false } },
       documentSymbolProvider: true,
       workspaceSymbolProvider: true,
       definitionProvider: true,
@@ -570,6 +589,7 @@ async function startCompiler(): Promise<void> {
       log: (message) => connection.console.info(`ablac analyze: ${message}`),
       onExit: (error) => {
         if (compiler !== child) return;
+        ownership.clear();
         compilerWorkspace?.dispose(); compilerWorkspace = undefined;
         compiler = undefined; compilerRevision = undefined; compilerSnapshot = undefined;
         clearCompilerFacts(new Set());
@@ -582,7 +602,7 @@ async function startCompiler(): Promise<void> {
   };
   let candidate = createClient();
   try {
-    const initialize = { workspaceRoots, clientName: "abla-lsp", clientVersion: "0.4.0", unusedImports: compilerConfiguration.unusedImports, unusedLocals: compilerConfiguration.unusedLocals, unusedParameters: compilerConfiguration.unusedParameters, unusedDeclarations: compilerConfiguration.unusedDeclarations, jsonConstruction: compilerConfiguration.jsonConstruction, regexConstruction: compilerConfiguration.regexConstruction, ...(compilerConfiguration.entryPoints === undefined ? {} : { entryPoints: compilerConfiguration.entryPoints }) };
+    const initialize = { workspaceRoots, ownershipOnSave: true, clientName: "abla-lsp", clientVersion: "0.4.0", unusedImports: compilerConfiguration.unusedImports, unusedLocals: compilerConfiguration.unusedLocals, unusedParameters: compilerConfiguration.unusedParameters, unusedDeclarations: compilerConfiguration.unusedDeclarations, jsonConstruction: compilerConfiguration.jsonConstruction, regexConstruction: compilerConfiguration.regexConstruction, ...(compilerConfiguration.entryPoints === undefined ? {} : { entryPoints: compilerConfiguration.entryPoints }) };
     let initialized;
     // The newest analysis mode the compiler has: graph-v2 (stable declaration ids, analyze with since), else graph-v1. The compiler's
     // non-graph analysis (schema 1) is gone from current compilers (#832), so a compiler that refuses graph-v1 is not usable.
@@ -645,6 +665,7 @@ function clearCompilerFacts(keep: ReadonlySet<string>): void {
 }
 
 function acceptCompilerSnapshot(snapshot: CompilerWorkspaceSnapshot): void {
+  if (compilerRevision !== snapshot.revision) clearOwnership();
   const previousRevision = compilerRevision;
   clearCompilerFacts(new Set(snapshot.documents.map((document) => document.uri)));
   compilerRevision = snapshot.revision; compilerSnapshot = snapshot;
@@ -824,17 +845,55 @@ function updateCompilerDocument(method: "open" | "change", document: TextDocumen
     .catch((error: unknown) => connection.console.warn(`compiler overlay update failed: ${String(error)}`));
 }
 
+documents.onDidSave(async ({ document }) => {
+  const workspace = compilerWorkspace;
+  const { uri, version } = document;
+  if (!workspace?.ownershipOnSave || !compilerLocalUri(uri)) return;
+  const token = Symbol();
+  saves.set(uri, token);
+  const generation = workspace.generation;
+  const current = () => saves.get(uri) === token && workspace === compilerWorkspace &&
+    workspace.generation === generation && documents.get(uri)?.version === version;
+  try {
+    const reply = await workspace.savedOwnership(uri, version);
+    if (!current()) return;
+    if (!reply || reply.revision !== compilerRevision) {
+      if (ownership.delete(uri)) republish(uri);
+      connection.console.info("ownership not checked yet");
+      return;
+    }
+    if (reply.checked && reply.diagnostics.length) ownership.set(uri, reply.diagnostics);
+    else ownership.delete(uri);
+    if (!reply.checked) connection.console.info(reply.message);
+    republish(uri);
+  } catch (error) {
+    if (!current()) return;
+    if (error instanceof CompilerProtocolError && error.code === "stale_revision") {
+      clearOwnership();
+      workspace.invalidate();
+    } else {
+      if (ownership.delete(uri)) republish(uri);
+      connection.console.warn(`ownership not checked yet: ${String(error)}`);
+    }
+  } finally {
+    if (saves.get(uri) === token) saves.delete(uri);
+  }
+});
+
 documents.onDidOpen((event) => {
+  clearOwnership();
   publishDiagnostics(index.upsert(event.document.uri, event.document.version, event.document.getText()));
   updateCompilerDocument("open", event.document);
 });
 
 documents.onDidChangeContent((event) => {
+  clearOwnership();
   publishDiagnostics(index.upsert(event.document.uri, event.document.version, event.document.getText()));
   updateCompilerDocument("change", event.document);
 });
 
 documents.onDidClose((event) => {
+  clearOwnership();
   connection.sendDiagnostics({ uri: event.document.uri, diagnostics: [] });
   void compilerWorkspace
     ?.close(event.document.uri)
@@ -853,7 +912,10 @@ documents.onDidClose((event) => {
     .catch(() => index.remove(event.document.uri));
 });
 
-connection.onDidChangeWatchedFiles(() => { compilerWorkspace?.invalidate(); });
+connection.onDidChangeWatchedFiles(() => {
+  clearOwnership();
+  compilerWorkspace?.invalidate();
+});
 
 connection.onDocumentSymbol(async (params: DocumentSymbolParams): Promise<DocumentSymbol[]> => {
   await ensureCompilerFacts(params.textDocument.uri, false, false);

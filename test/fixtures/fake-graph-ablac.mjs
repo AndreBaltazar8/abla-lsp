@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { appendFileSync } from "node:fs";
 const mode=process.argv[2] ?? 'graph'; const trace=process.argv[3];
+let saves = 0;
 const documents=new Map(); let revision=0; let graph=false; let stable=false; const generations=new Map();
 const write=(id,result)=>process.stdout.write(JSON.stringify({schema:1,id,result})+'\n');
 const error=(id,code,message)=>process.stdout.write(JSON.stringify({schema:1,id,error:{code,message}})+'\n');
@@ -21,7 +22,7 @@ createInterface({input:process.stdin}).on('line',line=>{
   if(params.analysisMode==='graph-v2' && mode!=='graph2' && mode!=='ignore'){error(id,'unsupported_analysis_mode','this compiler has graph-v1 only');return;}
   stable=params.analysisMode==='graph-v2' && mode==='graph2';
   graph=(params.analysisMode==='graph-v1'||stable) && mode!=='ignore';
-  write(id,{compilerVersion:'test',protocolVersion:1,capabilities:graph?['module-graph-analysis-v1','no-eval-ct','analysis-fields-v1',...(stable?['stable-declaration-ids-v1','analysis-since-v1']:[]),...(mode==='graph-no-queries'?[]:['analysis-queries-v1']),...(mode==='hierarchy'?['analysis-hierarchy-v1']:[]),...(mode==='imports'?['analysis-importable-v1']:[]),...(mode==='members'?['analysis-members-v1']:[])]:['declarations']});return;
+  write(id,{compilerVersion:'test',protocolVersion:1,capabilities:graph?['module-graph-analysis-v1','no-eval-ct','analysis-fields-v1',...(mode==='ownership' && params.ownershipOnSave ? ['analysis-ownership-v1'] : []),...(stable?['stable-declaration-ids-v1','analysis-since-v1']:[]),...(mode==='graph-no-queries'?[]:['analysis-queries-v1']),...(mode==='hierarchy'?['analysis-hierarchy-v1']:[]),...(mode==='imports'?['analysis-importable-v1']:[]),...(mode==='members'?['analysis-members-v1']:[])]:['declarations']});return;
  }
  if(method==='document/open'||method==='document/change'){documents.set(params.uri,{uri:params.uri,version:params.version,text:params.text});revision++;write(id,null);return;}
  if(method==='document/close'){documents.delete(params.uri);revision++;write(id,null);return;}
@@ -39,6 +40,12 @@ createInterface({input:process.stdin}).on('line',line=>{
   }
   if(stable)generations.set(String(revision),current);
   write(id,{revision:String(revision),documents:shown,...(graph?{analysisMode:stable?'graph-v2':'graph-v1',complete:pending.length===0,pending,entry:'main.ab',...(fields===undefined?{}:{fields}),...delta}:{})});return;
+ }
+ if(method==='query/ownership' && mode==='ownership'){
+  const token={...params,phase:'ownership'};
+  if(++saves===2) write(id,{...token,checked:false,message:'ownership not checked yet'});
+  else write(id,{...token,checked:true,diagnostics:[{code:'E_OWNERSHIP',message:'moved',range:{start:0,end:1}}]});
+  return;
  }
  if(method.startsWith('query/')) {
   if(!graph||mode==='graph-no-queries'){error(id,'method_not_found','unsupported query');return;}

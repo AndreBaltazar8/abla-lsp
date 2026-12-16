@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
+import { CompilerClient } from "../src/compiler-client.js";
 
 interface RpcMessage {
   readonly jsonrpc: "2.0";
@@ -979,4 +980,93 @@ test("with a real compiler, Format Document gives exactly what ablac fmt gives",
   client.notify("textDocument/didChange", { textDocument: { uri, version: 2 }, contentChanges: [{ text: "fun broken(: int = 1   \n" }] });
   const refused = await client.request("textDocument/formatting", { textDocument: { uri }, options: { tabSize: 4, insertSpaces: true } });
   assert.deepEqual(refused.result, []);
+});
+
+type SavePush = { uri: string; version: number; diagnostics: {
+  code: string; message: string; range: { start: unknown }; relatedInformation?: { location: { range: { start: unknown } } }[];
+}[] };
+
+test("real compiler saves merge ownership with semantic warnings and clear on edits", {
+  skip: !realCompiler, timeout: 90_000,
+}, async context => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-save-"));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const main = path.join(root, "main.ab");
+  const uri = pathToFileURL(main).href;
+  const text = [
+    'import "abla/io"', 'resource class Item(val n: int)', 'fun main: int {',
+    '    // 🍋', '    val item = Item(42)', '    val other = move(item)', '    item.n', '}', '',
+  ].join("\r\n");
+  await fs.writeFile(main, text);
+  await fs.writeFile(path.join(root, "abla.toml"), 'name = "save"\nentry = "main.ab"\n');
+  const probe = new CompilerClient({ executable: realCompiler! });
+  const result = await probe.start({ workspaceRoots: [root], clientName: "probe", clientVersion: "1",
+    analysisMode: "graph-v1", ownershipOnSave: true }).finally(() => probe.stop());
+  const client = new LspClient();
+  context.after(() => client.stop());
+  const init = await client.request("initialize", {
+    processId: process.pid, rootUri: pathToFileURL(root).href,
+    capabilities: { textDocument: { publishDiagnostics: { relatedInformation: true } } },
+    initializationOptions: { compiler: { path: realCompiler } },
+  });
+  assert.deepEqual((init.result as { capabilities: { textDocumentSync: unknown } }).capabilities.textDocumentSync,
+    { openClose: true, change: 2, save: { includeText: false } });
+  client.notify("initialized", {});
+  const wait = (version: number, found: boolean) => client.waitForNotification("textDocument/publishDiagnostics", p => {
+    const push = p as SavePush;
+    return push.uri === uri && push.version === version && push.diagnostics.some(d => d.code === "W_UNUSED_IMPORT") &&
+      push.diagnostics.some(d => d.code === "E_OWNERSHIP") === found;
+  }, 30_000) as Promise<SavePush>;
+  const first = wait(1, false);
+  client.notify("textDocument/didOpen", { textDocument: { uri, languageId: "abla", text, version: 1 } });
+  await first;
+  context.diagnostic(result.capabilities.includes("analysis-ownership-v1") ? "checking save diagnostics" : "legacy compiler");
+  if (result.capabilities.includes("analysis-ownership-v1")) {
+    for (let save = 0; save < 2; save++) {
+      const merged = wait(1, true);
+      client.notify("textDocument/didSave", { textDocument: { uri } });
+      const errors = (await merged).diagnostics.filter(d => d.code === "E_OWNERSHIP");
+      assert.equal(errors.length, 1);
+      assert.match(errors[0]!.message, /ownership.use-after-move:item/);
+      assert.deepEqual(errors[0]!.range.start, { line: 6, character: 4 });
+      assert.deepEqual(errors[0]!.relatedInformation?.[0]?.location.range.start, { line: 5, character: 16 });
+    }
+  } else {
+    client.notify("textDocument/didSave", { textDocument: { uri } });
+  }
+  const edited = wait(2, false);
+  client.notify("textDocument/didChange", { textDocument: { uri, version: 2 },
+    contentChanges: [{ text: text.replace("item.n", "other.n") }] });
+  await edited;
+});
+
+test("ownership layer preserves pending sites, reports a skipped save and clears on a watch event", async context => {
+  const client = new LspClient([path.resolve("test/fixtures/fake-graph-ablac.mjs"), "ownership"]);
+  context.after(() => client.stop());
+  await client.request("initialize", {
+    processId: process.pid, rootUri: null, capabilities: {},
+    initializationOptions: { compiler: { path: process.execPath } },
+  });
+  client.notify("initialized", {});
+  const uri = pathToFileURL(path.resolve("main.ab")).href;
+  const wait = (found: boolean) => client.waitForNotification("textDocument/publishDiagnostics", p => {
+    const push = p as SavePush;
+    return push.uri === uri && push.diagnostics.some(d => d.code === "E_ANALYSIS_CT_REQUIRED") &&
+      push.diagnostics.some(d => d.code === "E_OWNERSHIP") === found;
+  });
+  const first = wait(false);
+  client.notify("textDocument/didOpen", { textDocument: { uri, languageId: "abla", text: "#ct", version: 1 } });
+  await first;
+  const save = (found: boolean) => {
+    const next = wait(found);
+    client.notify("textDocument/didSave", { textDocument: { uri } });
+    return next;
+  };
+  await save(true);
+  const skipped = client.waitForNotification("window/logMessage", p => (p as { message: string }).message === "ownership not checked yet");
+  await Promise.all([skipped, save(false)]);
+  await save(true);
+  const cleared = wait(false);
+  client.notify("workspace/didChangeWatchedFiles", { changes: [{ uri, type: 2 }] });
+  await cleared;
 });
