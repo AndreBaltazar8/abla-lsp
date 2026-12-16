@@ -245,6 +245,51 @@ for (const partial of [false, true]) {
   });
 }
 
+test("real compiler: explicit generic inlays require a resolved call", {
+  skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
+  timeout: 90_000,
+}, async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-lsp-pair-"));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "main.ab");
+  const calls = ['pair(2, "tea")', 'pair<int, string>(2, "tea")', 'pair<int, array<string>>(2, ["tea"])'];
+  const lines = [...pairHeader, ...calls, "}", ""];
+  const text = lines.join("\n");
+  await fs.writeFile(file, text);
+  const uri = pathToFileURL(file).href;
+  // Older compilers resolve only the inferred call. Check the compiler's
+  // identities independently so missing server hints cannot pass as a skip.
+  const probe = new CompilerClient({ executable: compiler ?? "ablac" });
+  const expected: Array<[string, number, number]> = [];
+  try {
+    await probe.start({ workspaceRoots: [root], clientName: "pair-test", clientVersion: "0", analysisMode: "graph-v2" });
+    const doc = (await probe.analyze({ roots: [file] })).documents.find(d => d.uri === uri);
+    const pair = doc?.symbols.find(symbol => symbol.name === "pair");
+    assert.ok(doc && pair);
+    for (const [i, call] of calls.entries()) {
+      const line = pairHeader.length + i;
+      const start = lines.slice(0, line).join("\n").length + 1;
+      const linked = doc.occurrences.some(use => use.range.start === start && use.declarationId === pair.id);
+      if (i === 0) assert.ok(linked);
+      if (linked) expected.push(["left:", line, call.indexOf("2")], ["right:", line, call.indexOf(", ", call.indexOf("(")) + 2]);
+    }
+  } finally {
+    await probe.stop();
+  }
+  const client = await connect(context, root, uri, text);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const hints = (await client.request("textDocument/inlayHint", {
+      textDocument: { uri }, range: { start: { line: 0, character: 0 }, end: { line: lines.length - 1, character: 0 } },
+    })).result as Array<{ label: string; position: { line: number; character: number } }> | null;
+    if (hints?.length) {
+      assert.deepEqual(hints.map(h => [h.label, h.position.line, h.position.character]), expected);
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 300));
+  }
+  assert.fail("no pair hints");
+});
+
 test("real compiler: signature help lists every overload for a call being typed", {
   skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
   timeout: 90_000,

@@ -86,7 +86,7 @@ function scanCallArguments(text: string, nameEnd: number, through?: number, open
       cursor += 1;
       continue;
     }
-    if (character === "<") {
+    if (character === "<" && parentheses === 0 && brackets === 0 && braces === 0) {
       const start = opening?.(cursor);
       if (start !== undefined) { cursor = start; continue; }
     }
@@ -157,7 +157,8 @@ type GenericOpening = (less: number) => number | undefined;
 // Index adjacent type lists once per request. A balanced comparison can
 // look identical, so only skip a span after checking the declaration.
 export function genericOpenings(text: string, known: (call: CallContext) => boolean): GenericOpening {
-  let spans: Map<number, CallContext> | undefined;
+  // The outer scan and the inner hint can visit the same span.
+  let spans: Map<number, CallContext | number> | undefined;
   return less => {
     if (text[less] !== "<") return undefined;
     if (!spans) {
@@ -168,7 +169,13 @@ export function genericOpenings(text: string, known: (call: CallContext) => bool
       }
     }
     const call = spans.get(less);
-    return call && known(call) ? call.explicit?.opening : undefined;
+    if (typeof call === "number" || !call) return call;
+    if (!call.explicit || !known(call)) {
+      spans.delete(less);
+      return undefined;
+    }
+    spans.set(less, call.explicit.opening);
+    return call.explicit.opening;
   };
 }
 
@@ -797,7 +804,7 @@ export function parameterNameHints(
   opening?: GenericOpening,
 ): readonly { readonly offset: number; readonly label: string }[] {
   const hints: { offset: number; label: string }[] = [];
-  const starts = callArgumentOffsets(text, nameEnd, opening);
+  const starts = callArgumentOffsets(text, opening?.(nameEnd) ?? nameEnd, opening);
   for (let argument = 0; argument < starts.length && argument < parameterNames.length; argument += 1) {
     const offset = starts[argument];
     const name = parameterNames[argument];
