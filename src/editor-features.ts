@@ -18,6 +18,12 @@ export interface CallContext {
 }
 
 export function callArgumentOffsets(text: string, nameEnd: number): readonly number[] {
+  return scanCallArguments(text, nameEnd);
+}
+
+// Signature help only needs argument starts through the cursor. Inlay hints
+// and edits still require a matching closing parenthesis.
+function scanCallArguments(text: string, nameEnd: number, through?: number): readonly number[] {
   let cursor = nameEnd;
   while (cursor < text.length && /\s/u.test(text[cursor] ?? "")) cursor += 1;
   if (text[cursor] !== "(") return [];
@@ -31,7 +37,8 @@ export function callArgumentOffsets(text: string, nameEnd: number): readonly num
   let quoted = false;
   let lineComment = false;
   let blockComment = 0;
-  while (cursor < text.length) {
+  const limit = through === undefined ? text.length : Math.min(through, text.length);
+  while (cursor < limit) {
     const character = text[cursor] ?? "";
     const next = text[cursor + 1] ?? "";
     if (lineComment) {
@@ -84,7 +91,7 @@ export function callArgumentOffsets(text: string, nameEnd: number): readonly num
     }
     cursor += 1;
   }
-  return [];
+  return through === undefined ? [] : offsets;
 }
 
 export function callContext(text: string, offset: number): CallContext | undefined {
@@ -336,7 +343,7 @@ export function namedArgumentIndex(
   offset: number,
   labels: readonly string[],
 ): number | undefined {
-  const starts = callArgumentOffsets(text, nameEnd).filter((start) => start <= offset);
+  const starts = scanCallArguments(text, nameEnd, offset).filter((start) => start <= offset);
   const start = starts.at(-1);
   if (start === undefined) return undefined;
   const named = /^([A-Za-z_][A-Za-z0-9_]*)\s*(?::|=(?!=))/u.exec(text.slice(start, start + 120));

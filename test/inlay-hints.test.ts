@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
+import type { SignatureHelp } from "vscode-languageserver/node";
 import { CompilerClient } from "../src/compiler-client.js";
 import { connect } from "./lsp-client.js";
 
@@ -47,6 +48,38 @@ test("real compiler: parameter hints skip named arguments and same-named variabl
   assert.deepEqual(at(6), [": int"], "named arguments in any order get none");
   assert.deepEqual(at(1), [": int"], "the result type of `half`");
   assert.deepEqual(at(7), [": int", "x:"]);
+});
+
+test("real compiler: signature help follows a reordered label before the call is closed", {
+  skip: compiler === undefined ? "set ABLA_COMPILER to a current compiler" : false,
+  timeout: 90_000,
+}, async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-lsp-label-"));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "main.ab");
+  const call = "    price(2, shipping = ";
+  const text = [
+    "fun price(quantity: int, unit: int = 5, shipping: int = 0): int = quantity * unit + shipping",
+    "fun main {", call, "}", "",
+  ].join("\n");
+  await fs.writeFile(file, text);
+  const uri = pathToFileURL(file).href;
+  const client = await connect(context, root, uri, text);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const reply = await client.request("textDocument/signatureHelp", {
+      textDocument: { uri }, position: { line: 2, character: call.length },
+    });
+    const help = reply.result as SignatureHelp | null;
+    const signature = help?.signatures[0];
+    if (signature?.parameters?.length === 3) {
+      assert.match(String(signature.parameters[2]?.label), /^shipping\b/);
+      assert.equal(help?.activeParameter, 2);
+      assert.equal(signature.activeParameter, 2);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  assert.fail("no compiler-backed price signature");
 });
 
 test("real compiler: signature help lists every overload for a call being typed", {

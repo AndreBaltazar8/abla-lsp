@@ -150,6 +150,20 @@ test("type hints: an unannotated local, loop variable or lambda parameter gets t
   assert.deepEqual(inferredTypeHints(analysis, 0, 5), []);
 });
 
+test("signature help follows named arguments before the call is closed", () => {
+  const labels = ["quantity: int", "unit: int = 5", "shipping: int = 0"];
+  for (const [text, expected] of [
+    ["price(2, shipping = ", 2],
+    ["price(shipping = fee(4, 1), quantity = 2", 0],
+    ["price(2, shipping = 3, unit = ", 1],
+    ["price(2, 7", undefined],
+    ["price(2, shipping == 3", undefined],
+  ] as const) {
+    assert.equal(namedArgumentIndex(text, 5, text.length, labels), expected, text);
+    assert.deepEqual(callArgumentOffsets(text, 5), [], "other callers still need the closing parenthesis");
+  }
+});
+
 test("signature help follows a named argument to its parameter", () => {
   const labels = ["name: string", "count: int", "verbose: bool"];
   const text = 'render("a", verbose = true, count: 2)';
