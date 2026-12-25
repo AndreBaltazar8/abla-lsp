@@ -1054,3 +1054,22 @@ test("completion respects resolved exports, privacy and written receiver bounds"
   assert.deepEqual((await complete("Single",3)).filter(i=>i.label==="Single").map(i=>i.additionalTextEdits),[undefined]);
   for (const receiver of ["x.","item."]) assert.deepEqual((await complete(receiver,receiver.length)).map(i=>i.label),["cents"]);
 });
+
+test("builtin extension completions use the compiler prelude without an import", {
+  skip: real === undefined, timeout:60000,
+}, async t => {
+  const f = await fixture();
+  const server = new Server();
+  t.after(async()=>{ await server.stop(); await fs.rm(f.root,{recursive:true}); });
+  const text = 'fun main: int {\n    val s = "hello"\n    val xs = [1, 2]\n    val m: Map<string, int> = Map()\n' +
+    '    val a = "hello".trim()\n    val b = s.trim()\n    xs.removeLast()\n    return m.getOrDefault("a", 0)\n}\n';
+  await fs.writeFile(f.file,text);
+  await server.start(f.root,{path:real!});
+  server.notify("textDocument/didOpen",{textDocument:{uri:f.uri,version:1,languageId:"abla",text}});
+  for (const [prefix,name] of [["s.","trim"],["xs.","removeLast"],['"hello".',"trim"],["m.","getOrDefault"]] as const) {
+    const reply = await server.request("textDocument/completion",{textDocument:{uri:f.uri},
+      position:new PositionMap(text).position(text.indexOf(prefix+name)+prefix.length)});
+    assert.equal(reply.error,undefined);
+    assert.deepEqual((reply.result as CompletionItem[]).filter(i=>i.label===name).map(i=>i.additionalTextEdits),[undefined],prefix);
+  }
+});
