@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { TextDocument } from "vscode-languageserver-textdocument";
 import {
   callContext,
   genericOpenings,
@@ -147,6 +148,22 @@ test("import organization sorts and deduplicates the leading import block", () =
   const text = 'import "z.ab"\nimport "a.ab"\nimport "z.ab"\n\nfun main: int = 0\n';
   const edit = organizeImports(text);
   assert.equal(edit?.newText, 'import "a.ab"\nimport "z.ab"');
+});
+
+test("organizing imports preserves surrounding lines and line endings", () => {
+  for (const eol of ["\n", "\r\n"]) {
+    for (const before of [[], [""], ["", "", ""], ["// Header"], ["", "// Header", ""]]) {
+      for (const after of [[], ["", "fun main {}"], ["", "fun main {}", ""]]) {
+        const text = [...before, 'import "z.ab"', 'import "a.ab"', 'import "z.ab"', ...after].join(eol);
+        const edit = organizeImports(text);
+        assert.ok(edit);
+        const document = TextDocument.create("file:///main.ab", "abla", 1, text);
+        const result = TextDocument.applyEdits(document, [edit]);
+        assert.equal(result, [...before, 'import "a.ab"', 'import "z.ab"', ...after].join(eol));
+        assert.equal(organizeImports(result), undefined);
+      }
+    }
+  }
 });
 
 test("a signature leaves out the comments inside the declaration, and not a string that looks like one", () => {

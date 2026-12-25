@@ -359,7 +359,7 @@ export function replaceDocument(text: string, formatted: string): TextEdit[] {
 }
 
 export function organizeImports(text: string): TextEdit | undefined {
-  const lines = text.split("\n");
+  const lines = text.split(/\r?\n/);
   let first = 0;
   while (first < lines.length && (lines[first]?.trim() === "" || lines[first]?.trimStart().startsWith("//"))) {
     first += 1;
@@ -374,13 +374,12 @@ export function organizeImports(text: string): TextEdit | undefined {
   if (sorted.length === original.length && sorted.every((line, index) => line === original[index])) {
     return undefined;
   }
-  const before = lines.slice(0, first).join("\n");
-  const startOffset = before === "" ? 0 : before.length + 1;
-  const oldText = original.join("\n");
-  const positions = new PositionMap(text);
   return {
-    range: positions.range({ start: startOffset, end: startOffset + oldText.length }),
-    newText: sorted.join("\n"),
+    range: {
+      start: { line: first, character: 0 },
+      end: { line: last - 1, character: lines[last - 1]!.length },
+    },
+    newText: sorted.join(text.includes("\r\n") ? "\r\n" : "\n"),
   };
 }
 
