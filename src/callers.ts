@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import type { CancellationToken, Location, TextEdit } from "vscode-languageserver/node";
+import type { CancellationToken, Location, TextEdit, WorkspaceEdit } from "vscode-languageserver/node";
 import type { CompilerClient } from "./compiler-client.js";
 import type { CompilerDocumentParams, CompilerWorkspaceSnapshot } from "./compiler-protocol.js";
 import { compilerUriKey, Utf8OffsetMap } from "./encoding.js";
@@ -14,11 +14,20 @@ export interface Callers {
   problem?: string;
 }
 
+export function mergeCallerEdits(edit: WorkspaceEdit, changes: Record<string, TextEdit[]>): WorkspaceEdit {
+  if (!Object.keys(changes).length) return edit;
+  if (edit.documentChanges) {
+    return { ...edit, documentChanges: [...edit.documentChanges,
+      ...Object.entries(changes).map(([uri, edits]) => ({ textDocument: {uri, version:null}, edits }))] };
+  }
+  return {...edit, changes: {...edit.changes, ...changes}};
+}
+
 // Only the last open side program is typed in the editor session. Check other
 // likely callers as separate entries without publishing overlays or revisions.
 export async function checkCallers(
   targets: CallerTarget[], snapshot: CompilerWorkspaceSnapshot, roots: string[],
-  open: CompilerDocumentParams[], create: () => CompilerClient, token?: CancellationToken,
+  open: CompilerDocumentParams[], create: () => CompilerClient, token?: CancellationToken, prepareOnly = false,
 ): Promise<Callers> {
   const result: Callers = { locations: [], changes: {} };
   const controller = new AbortController();
@@ -40,6 +49,7 @@ export async function checkCallers(
     if (!candidates.size) return result;
     current = candidates.keys().next().value!;
     if (candidates.size > 5) throw Error(`${candidates.size} possible callers outside the graph (limit 5)`);
+    if (prepareOnly) return result;
     signal.throwIfAborted();
     worker = create();
     await worker.start({workspaceRoots: roots, analysisMode: snapshot.analysisMode ?? "graph-v2",

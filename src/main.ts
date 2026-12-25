@@ -110,7 +110,7 @@ import {
   applyStagedRecipe,
   type StagedRefactorOperation,
 } from "./staged-refactors.js";
-import { checkCallers, type CallerTarget, type Callers } from "./callers.js";
+import { checkCallers, mergeCallerEdits, type CallerTarget, type Callers } from "./callers.js";
 import { indexWorkspace } from "./workspace.js";
 
 const connection = createConnection(ProposedFeatures.all);
@@ -999,7 +999,7 @@ connection.onTypeDefinition(async (params: TextDocumentPositionParams): Promise<
   return target === undefined ? [] : [target];
 });
 
-async function verifyCoverage(targets: CallerTarget[], editing: boolean, token?: CancellationToken): Promise<Callers> {
+async function verifyCoverage(targets: CallerTarget[], editing: boolean, token?: CancellationToken, prepareOnly = false): Promise<Callers> {
   const workspace = compilerWorkspace;
   if (!workspace?.graph || !compilerSnapshot || !targets.length) return {locations: [], changes: {}};
   const generation = workspace.generation;
@@ -1010,7 +1010,7 @@ async function verifyCoverage(targets: CallerTarget[], editing: boolean, token?:
       executable: compilerConfiguration.path, workspaceRoots,
       ...(compilerConfiguration.pathConfigured ? {absoluteOutsideWorkspace:true} : {}),
       ...(compilerConfiguration.arguments === undefined ? {} : {arguments:compilerConfiguration.arguments}),
-    }), token);
+    }), token, prepareOnly);
   if (token?.isCancellationRequested) throw new ResponseError(LSPErrorCodes.RequestCancelled, "cancelled");
   if (workspace !== compilerWorkspace || workspace.generation !== generation || compilerRevision !== revision) {
     throw new ResponseError(LSPErrorCodes.ContentModified, "project changed while checking references");
@@ -2083,7 +2083,8 @@ connection.languages.callHierarchy.onOutgoingCalls(async (params) => {
 
 connection.onPrepareRename(async (params: TextDocumentPositionParams, token): Promise<Range | null> => {
   await ensureCompilerFacts(params.textDocument.uri, true);
-  await checkRename(index, [{uri:params.textDocument.uri, position:params.position, newName:""}], token);
+  const target = index.resolve(params.textDocument.uri, params.position);
+  if (target) await verifyCoverage([{symbol:target.symbol}], true, token, true);
   if (index.prepareRename(params.textDocument.uri, params.position) === undefined) return null;
   // The range belongs to the requesting document, even for an imported declaration.
   const analysis = index.document(params.textDocument.uri);
@@ -2103,7 +2104,7 @@ connection.onRenameRequest(async (params: RenameParams, token): Promise<Workspac
   });
   if (!result.ok) throw new ResponseError(ErrorCodes.InvalidRequest, result.reason);
   await validateCompilerEdit(result.edit);
-  return {...result.edit, changes: {...result.edit.changes, ...changes}};
+  return mergeCallerEdits(result.edit, changes);
 });
 
 interface CommandSelection {
@@ -2336,10 +2337,7 @@ async function executeRefactorCommand(params: { readonly command: string; readon
   } else return null;
   if (!result.ok) throw new ResponseError(ErrorCodes.InvalidRequest, result.reason);
   await validateCompilerEdit(result.edit);
-  if (Object.keys(side).length) {
-    if (result.edit.documentChanges) throw new ResponseError(ErrorCodes.InvalidRequest, "Rename separately from file operations");
-    result.edit.changes = {...result.edit.changes, ...side};
-  }
+  result = {ok:true, edit:mergeCallerEdits(result.edit, side)};
   if (apply) {
     const applied = await connection.workspace.applyEdit(result.edit);
     if (!applied.applied) {

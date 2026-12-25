@@ -1,3 +1,4 @@
+import {checkCallers, mergeCallerEdits} from "../src/callers.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { promises as fs } from "node:fs";
@@ -802,4 +803,26 @@ test("owned callers outside the entry graph are named or included in references 
   const edit = await rename();
   assert.equal(edit.error, undefined);
   assert.equal((edit.result as {changes:Record<string, TextEdit[]>}).changes[testUri]?.length, 2);
+});
+
+test("prepare checks the candidate count without creating a compiler", async t => {
+  const f = await fixture();
+  t.after(() => fs.rm(f.root, {recursive:true}));
+  const symbol = {uri:f.uri, name:"target", topLevel:true, kind:"function" as const, id:"fn", detail:"",
+    range:{start:0,end:6}, selectionRange:{start:0,end:6}};
+  let launches = 0;
+  const check = () => checkCallers([{symbol}], {revision:"1",documents:[]}, [f.root], [],
+    () => { launches++; throw Error("unexpected worker"); }, undefined, true);
+  assert.equal((await check()).problem, undefined);
+  for (let i=0; i<5; i++) await fs.writeFile(path.join(f.root, i+".ab"), f.text);
+  assert.match((await check()).problem ?? "", /6 possible callers/);
+  assert.equal(launches, 0);
+});
+
+test("closed callers join documentChanges when the primary edit uses them", () => {
+  const primary = { textDocument:{uri:"file:///main.ab",version:1}, edits:[] };
+  const uri = "file:///test.ab";
+  const edits = [{range:new PositionMap("total").range({start:0,end:5}),newText:"subtotal"}];
+  assert.deepEqual(mergeCallerEdits({documentChanges:[primary]}, {[uri]:edits}),
+    {documentChanges:[primary, {textDocument:{uri,version:null}, edits}]});
 });
