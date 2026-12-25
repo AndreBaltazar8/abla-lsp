@@ -459,8 +459,8 @@ test("compiler snapshots drive type definitions", async (context) => {
   const unusedDeclaration = published.diagnostics.find((diagnostic) => diagnostic.code === "W_UNUSED_DECLARATION") as { severity: number; tags?: number[] } | undefined;
   assert.equal(unusedDeclaration?.severity, 2, "a warning");
   assert.deepEqual(unusedDeclaration?.tags, [1], "greyed out");
-  const missingImport = published.diagnostics.find((diagnostic) => diagnostic.message.startsWith("error[E_SEMANTIC]: call.target:usesIo"));
-  assert.ok(missingImport?.message.includes("\nhelp: `usesIo` is declared in abla/io"), "the help lines follow the message");
+  const missingImport = published.diagnostics.find((diagnostic) => diagnostic.message.endsWith("detail: call.target:usesIo"));
+  assert.equal(missingImport?.message, "No function or class called `usesIo` is visible here.\nhelp: Import `abla/io`.\ndetail: call.target:usesIo");
   const importFix = fixes.find((action) => (action as { title?: string }).title === "Add import \"abla/io\"");
   assert.deepEqual(importFix?.edit.changes?.[uri], [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: "import \"abla/io\"\n" }]);
 });

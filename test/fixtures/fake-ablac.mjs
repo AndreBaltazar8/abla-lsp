@@ -155,6 +155,7 @@ input.on("line", (line) => {
                 fixes: [{ title: "Remove unused import", kind: "remove", edits: [{ range: { start: document.text.indexOf("import \"abla/unused\""), end: document.text.indexOf("import \"abla/unused\"") + 20 }, newText: "" }] }],
               }] : []), ...(document.text.indexOf("usesIo") >= 0 ? [{
                 code: "E_SEMANTIC", message: "error[E_SEMANTIC]: call.target:usesIo",
+                display: { sentence: "No function or class called `usesIo` is visible here.", help: ["Import `abla/io`."], detail: "call.target:usesIo" },
                 range: { start: document.text.indexOf("usesIo"), end: document.text.indexOf("usesIo") + 6 },
                 help: ["`usesIo` is declared in abla/io; add `import \"abla/io\"`"],
                 fixes: [{ title: "Add import \"abla/io\"", kind: "import", edits: [{ range: { start: 0, end: 0 }, newText: "import \"abla/io\"\n" }] }],

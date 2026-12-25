@@ -406,15 +406,13 @@ function relatedLocations(diagnostic: AblaDiagnostic, analysis: DocumentAnalysis
 }
 
 /** The message a client without relatedInformation shows: the notes under it, with the place of each. */
-function messageWithNotes(message: string, related: readonly { readonly location: Location; readonly message: string }[]): string {
-  if (related.length === 0) return message;
-  const notes = related.map(({ location, message: note }) => {
+function diagnosticNotes(related: readonly { readonly location: Location; readonly message: string }[]): string[] {
+  return related.map(({ location, message: note }) => {
     let place = location.uri;
     // The file name from the uri's own path (fileURLToPath refuses a uri without a drive letter on Windows).
     try { if (place.startsWith("file:")) place = decodeURIComponent(new URL(place).pathname.split("/").pop() ?? place); } catch { /* the uri as it is */ }
     return `note: ${note} (${place}:${location.range.start.line + 1}:${location.range.start.character + 1})`;
   });
-  return `${message}\n${notes.join("\n")}`;
 }
 
 // A diagnostics push replaces the entire list. Keep saved findings separate
@@ -455,7 +453,7 @@ function publishDiagnostics(analysis: DocumentAnalysis, pending: readonly Compil
         ...(diagnostic.tags?.includes("unnecessary") ? { tags: [DiagnosticTag.Unnecessary] } : {}),
         source: analysis.authority === "compiler" ? "ablac" : "abla-syntax",
         code: diagnostic.code,
-        message: clientRelatedInformation ? diagnosticMessage(diagnostic) : messageWithNotes(diagnosticMessage(diagnostic), related),
+        message: diagnosticMessage(diagnostic, clientRelatedInformation ? [] : diagnosticNotes(related)),
         range: positions.range(diagnostic.range),
         ...(clientRelatedInformation && related.length > 0 ? { relatedInformation: related } : {}),
         ...(diagnosticData(diagnostic, positions) === undefined ? {} : { data: diagnosticData(diagnostic, positions) }),

@@ -26,7 +26,10 @@ export function dataFixes(data: unknown): readonly DiagnosticFix[] {
 }
 
 /** The message with the compiler's help lines under it: VS Code shows the lines on hover and in the Problems view alike. */
-export function diagnosticMessage(diagnostic: AblaDiagnostic): string {
-  const help = diagnostic.help ?? [];
-  return help.length === 0 ? diagnostic.message : `${diagnostic.message}\n${help.map((line) => `help: ${line}`).join("\n")}`;
+export function diagnosticMessage(diagnostic: AblaDiagnostic, notes: readonly string[] = []): string {
+  const display = diagnostic.display;
+  const help = display?.help ?? diagnostic.help ?? [];
+  const lines = [display?.sentence ?? diagnostic.message, ...help.map((line) => `help: ${line}`), ...notes];
+  if (display?.detail) lines.push(`detail: ${display.detail}`);
+  return lines.join("\n");
 }

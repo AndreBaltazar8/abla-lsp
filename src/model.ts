@@ -66,6 +66,12 @@ export interface AblaDiagnostic {
   readonly range: OffsetRange;
   /** Help lines the compiler gives this diagnostic (analyze `help`), without the `help:` prefix. */
   readonly help?: readonly string[];
+  /** Presentation only. The canonical message and fixes still identify the diagnostic. */
+  readonly display?: {
+    readonly sentence: string;
+    readonly help: readonly string[];
+    readonly detail?: string;
+  };
   /** "warning" for a compiler warning (W_UNUSED_IMPORT); absent is an error. */
   readonly severity?: "warning";
   /** "unnecessary": the range is shown greyed out. */
