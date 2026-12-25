@@ -64,6 +64,7 @@ export class CompilerProtocolError extends Error {
     this.data = data;
   }
 }
+interface Destination { readonly uri: string; readonly map: Utf8OffsetMap; readonly text?: string }
 export class CompilerClient {
   readonly #options: CompilerClientOptions;
   readonly #pending = new Map<number, PendingRequest>();
@@ -71,6 +72,7 @@ export class CompilerClient {
   #nextId = 1;
   #stopping = false;
   #sourceRevision: string | undefined;
+  #document = false;
   #members = false;
   #importable = false;
   #missingImports = false;
@@ -131,6 +133,7 @@ export class CompilerClient {
     });
     const initialized = await this.request<CompilerInitializeResult>("initialize", params);
     this.#since = params.analysisMode === "graph-v2" && initialized.capabilities.includes("analysis-since-v1");
+    this.#document = initialized.capabilities.includes("analysis-document-v1");
     this.#members = initialized.capabilities.includes("analysis-members-v1");
     this.#importable = initialized.capabilities.includes("analysis-importable-v1");
     this.#missingImports = initialized.capabilities.includes("analysis-missing-imports-v1");
@@ -228,7 +231,9 @@ export class CompilerClient {
   async definition(params: CompilerPositionParams, signal?: AbortSignal): Promise<CompilerQueryResult<AblaSymbol | null>> {
     const result = await this.request<CompilerQueryResult<AblaSymbol | null>>("query/definition", params, signal);
     this.#checkQueryRevision(params, result.revision);
-    return this.#queryResult(params, result, result.value === null ? null : this.#symbol(result.value));
+    const source = result.value && await this.#destination(result.value.uri, result, signal);
+    return this.#queryResult(params, source?.text === undefined ? result : { ...result, sources: [{uri: source.uri, text: source.text}] },
+      result.value && source ? this.#mappedSymbol(result.value, source) : null);
   }
 
   /** query/resolve: one symbol by id with its documentation, signature (detail) and module (uri), for completionItem/resolve. */
@@ -243,9 +248,11 @@ export class CompilerClient {
   async hover(params: CompilerPositionParams, signal?: AbortSignal): Promise<CompilerQueryResult<CompilerHover | null>> {
     const result = await this.request<CompilerQueryResult<CompilerHover | null>>("query/hover", params, signal);
     this.#checkQueryRevision(params, result.revision);
+    const symbol = result.value?.symbol;
+    const source = symbol && await this.#destination(symbol.uri, result, signal);
     const value = result.value === null ? null : {
       ...result.value, range: this.#source(params.uri).map.range(result.value.range),
-      symbol: result.value.symbol === null ? null : this.#symbol(result.value.symbol, result.sources),
+      symbol: symbol && source ? this.#mappedSymbol(symbol, source) : null,
     };
     return this.#queryResult(params, result, value);
   }
@@ -260,10 +267,38 @@ export class CompilerClient {
   async references(params: CompilerPositionParams, signal?: AbortSignal): Promise<CompilerQueryResult<readonly CompilerLocation[]>> {
     const result = await this.request<CompilerQueryResult<readonly CompilerLocation[]>>("query/references", params, signal);
     this.#checkQueryRevision(params, result.revision);
-    return this.#queryResult(params, result, result.value.map((location) => {
-      const source = this.#source(location.uri);
-      return { uri: source.uri, range: source.map.range(location.range) };
-    }));
+    const locations: CompilerLocation[] = [];
+    const extra = new Map<string, Destination | undefined>();
+    let missingSource: string | undefined;
+    for (const location of result.value) {
+      const key = compilerUriKey(location.uri);
+      if (!extra.has(key)) extra.set(key, await this.#destination(location.uri, result, signal));
+      const source = extra.get(key);
+      if (!source) { missingSource ??= location.uri; continue; }
+      locations.push({ uri: source.uri, range: source.map.range(location.range) });
+    }
+    const sources = [...extra.values()].flatMap(s => s?.text === undefined ? [] : [{uri: s.uri, text: s.text}]);
+    return this.#queryResult(params, { ...result, sources, ...(missingSource ? { missingSource } : {}) }, locations);
+  }
+
+  // Sources outside the entry are scoped to this query. Older compilers
+  // can give us the destination text separately at the same revision.
+  async #destination(uri: string, result: CompilerQueryResult<unknown>, signal?: AbortSignal): Promise<Destination | undefined> {
+    const key = compilerUriKey(uri);
+    const extra = result.sources?.find(s => compilerUriKey(s.uri) === key);
+    if (extra) return { ...extra, map: new Utf8OffsetMap(extra.text) };
+    const known = this.#sources.get(key);
+    if (known || !this.#document) return known;
+    try {
+      const reply = await this.request<{ revision: string; document: CompilerDocumentSnapshot | null }>(
+        "query/document", { uri, revision: result.revision }, signal);
+      if (reply.revision !== result.revision) throw new CompilerProtocolError("stale_revision", "destination changed");
+      const doc = reply.document;
+      if (doc && compilerUriKey(doc.uri) === key) return { uri: doc.uri, text: doc.text, map: new Utf8OffsetMap(doc.text) };
+    } catch (error) {
+      if (signal?.aborted || !(error instanceof CompilerProtocolError) || error.code === "stale_revision") throw error;
+    }
+    return undefined;
   }
 
   #source(uri: string): { readonly uri: string; readonly map: Utf8OffsetMap } {
@@ -272,12 +307,11 @@ export class CompilerClient {
     return source;
   }
 
-  #symbol(symbol: AblaSymbol, sources?: CompilerQueryResult<unknown>["sources"]): AblaSymbol {
-    // Side-entry destinations can be outside the snapshot. Their byte offsets belong to the supplied text,
-    // which must not replace the entry's source map or survive this query.
-    const key = compilerUriKey(symbol.uri);
-    const extra = sources?.find(candidate => compilerUriKey(candidate.uri) === key);
-    const source = extra === undefined ? this.#source(symbol.uri) : { uri: extra.uri, map: new Utf8OffsetMap(extra.text) };
+  #symbol(symbol: AblaSymbol): AblaSymbol {
+    return this.#mappedSymbol(symbol, this.#source(symbol.uri));
+  }
+
+  #mappedSymbol(symbol: AblaSymbol, source: Destination): AblaSymbol {
     return { ...symbol, uri: source.uri, range: source.map.range(symbol.range), selectionRange: source.map.range(symbol.selectionRange) };
   }
 

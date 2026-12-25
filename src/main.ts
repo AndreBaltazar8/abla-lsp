@@ -694,6 +694,11 @@ function acceptCompilerSnapshot(snapshot: CompilerWorkspaceSnapshot): void {
     };
     index.upsertAnalysis(analysis);
     if (documents.get(document.uri) !== undefined && document.diagnosticsAvailable !== false) {
+      if (document.syntaxOnly && previous?.authority === "compiler" && previous.text === document.text &&
+          !document.diagnostics.length && previous.diagnostics.length) {
+        index.upsertAnalysis({ ...analysis, diagnostics: previous.diagnostics });
+        continue;
+      }
       publishDiagnostics(analysis, snapshot.pending?.filter((site) => compilerUriKey(site.uri) === compilerUriKey(document.uri)));
     }
   }
@@ -732,7 +737,7 @@ async function compilerPosition(method: CompilerQueryMethod, params: TextDocumen
   } catch (error) {
     if (error instanceof CompilerProtocolError && error.code === "document_not_analyzed") {
       connection.console.info("source is outside the selected program graph");
-      return { revision: compilerRevision ?? "", complete: false, value: method === "query/references" ? [] : null, snapshot: workspace.snapshot };
+      return { revision: compilerRevision ?? "", complete: false, sources: [], missingSource: params.textDocument.uri, referencesIncomplete: true, value: method === "query/references" ? [] : null, snapshot: workspace.snapshot };
     }
     if (controller.signal.aborted) throw new ResponseError(LSPErrorCodes.RequestCancelled, "compiler positional query was cancelled");
     if (error instanceof SupersededAnalysis) throw new ResponseError(LSPErrorCodes.ContentModified, error.message);
@@ -741,8 +746,10 @@ async function compilerPosition(method: CompilerQueryMethod, params: TextDocumen
   } finally { cancelled?.dispose(); }
 }
 
-function queryLocation(symbol: AblaSymbol, snapshot: CompilerWorkspaceSnapshot | undefined): Location | undefined {
-  const source = snapshot?.documents.find((document) => compilerUriKey(document.uri) === compilerUriKey(symbol.uri));
+function queryLocation(symbol: AblaSymbol, snapshot: CompilerWorkspaceSnapshot | undefined,
+  sources?: readonly { uri: string; text: string }[]): Location | undefined {
+  const key = compilerUriKey(symbol.uri);
+  const source = sources?.find(d => compilerUriKey(d.uri) === key) ?? snapshot?.documents.find(d => compilerUriKey(d.uri) === key);
   return source === undefined ? undefined : Location.create(source.uri, new PositionMap(source.text).range(symbol.selectionRange));
 }
 
@@ -985,7 +992,7 @@ async function definitionLocations(params: TextDocumentPositionParams, token?: C
   const query = await compilerPosition("query/definition", params, token);
   if (query !== undefined) {
     const target = query.value as AblaSymbol | null;
-    const result = target === null ? undefined : queryLocation(target, query.snapshot);
+    const result = target === null ? undefined : queryLocation(target, query.snapshot, query.sources);
     return result === undefined ? [] : [result];
   }
   if (!(await ensureCompilerFacts(params.textDocument.uri))) return [];
@@ -1050,6 +1057,8 @@ async function checkRename(source: WorkspaceIndex, requests: readonly RenameRequ
     const resolved = source.resolve(uri, position);
     if (!resolved) continue;
     if (resolved.analysis.authority === "compiler") {
+      const query = await compilerPosition("query/references", { textDocument: { uri }, position }, token);
+      if (query?.missingSource) throw new ResponseError(ErrorCodes.InvalidRequest, "Cannot check " + query.missingSource);
       const reason = source.unresolvedReference(resolved.symbol);
       if (reason) throw new ResponseError(ErrorCodes.InvalidRequest, reason);
     }
@@ -1061,6 +1070,7 @@ async function checkRename(source: WorkspaceIndex, requests: readonly RenameRequ
 connection.onReferences(async (params: ReferenceParams, token): Promise<Location[]> => {
   const query = await compilerPosition("query/references", params, token);
   if (query !== undefined) {
+    if (query.missingSource) void connection.window.showWarningMessage("Partial references. Cannot check " + query.missingSource);
     let declaration: AblaSymbol | null = null;
     // A reference response includes the declaration. Prefer that same
     // snapshot over a second request which may switch project revisions.
@@ -1079,12 +1089,17 @@ connection.onReferences(async (params: ReferenceParams, token): Promise<Location
     // table below also includes open side programs, keyed by declaration id.
     const extra = declaration && query.snapshot?.documents.some(d => d.uri !== declaration.uri &&
       documents.get(d.uri) && d.text.includes(declaration.name));
-    if (!extra) {
+    if (!extra || query.sources?.length || query.missingSource) {
+      if (query.referencesIncomplete && !query.missingSource && !declaration) {
+        void connection.window.showWarningMessage("Partial references. The compiler could not check every tab.");
+      }
       const locations: Location[] = [];
       for (const reference of query.value as readonly CompilerLocation[]) {
         if (!params.context.includeDeclaration && declaration !== null && compilerUriKey(reference.uri) === compilerUriKey(declaration.uri) &&
             reference.range.start === declaration.selectionRange.start && reference.range.end === declaration.selectionRange.end) continue;
-        const source = query.snapshot?.documents.find((document) => compilerUriKey(document.uri) === compilerUriKey(reference.uri));
+        const key = compilerUriKey(reference.uri);
+        const source = query.sources?.find(d => compilerUriKey(d.uri) === key) ??
+          query.snapshot?.documents.find(d => compilerUriKey(d.uri) === key);
         if (source !== undefined) locations.push(Location.create(source.uri, new PositionMap(source.text).range(reference.range)));
       }
       const side = await verifyCoverage(declaration ? [{symbol:declaration}] : [], false, token);

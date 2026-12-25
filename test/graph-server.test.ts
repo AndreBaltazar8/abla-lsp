@@ -900,3 +900,83 @@ test("closed callers join documentChanges when the primary edit uses them", () =
   assert.deepEqual(mergeCallerEdits({documentChanges:[primary]}, {[uri]:edits}),
     {documentChanges:[primary, {textDocument:{uri,version:null}, edits}]});
 });
+
+test('real graph LSP keeps navigation, diagnostics and rename coverage in an open layout test', {
+ skip: real === undefined ? 'set ABLA_COMPILER_GRAPH' : false, timeout: 120000,
+}, async context => {
+ const f = await fixture();
+ const layout = 'fun measure(): int = 1\n';
+ const paint = '// café 😀\nclass Hit(val kind: string)\n';
+ const unit = [
+   'import "./layout.ab"', 'import "./paint.ab"', 'fun main: int {',
+   '    var count = measure()', '    count = count + 1',
+   '    if (Hit("press").kind == "press") count else 0', '}', '',
+ ].join('\n');
+ const app = 'import "./layout.ab"\nfun main: int = measure()\n';
+ const files = { 'main.ab': app, 'layout.ab': layout, 'paint.ab': paint, 'layout-test.ab': unit };
+ const manifest = path.join(f.root, 'abla.toml');
+ const select = (name: keyof typeof files) => fs.writeFile(manifest, 'name = "lsp-test"\nentry = "' + name + '"\n');
+ await select('layout-test.ab');
+ await Promise.all(Object.entries(files).map(([name, text]) => fs.writeFile(path.join(f.root, name), text)));
+ const uri = (name: string) => pathToFileURL(path.join(f.root, name)).href;
+ const server = new Server();
+ context.after(async () => { await server.stop().catch(() => undefined); await fs.rm(f.root, { recursive: true, force: true }); });
+ await server.start(f.root, { path: real ?? 'ablac' });
+ const open = (name: keyof typeof files) => server.notify('textDocument/didOpen', {
+   textDocument: { uri: uri(name), text: files[name], version: 1, languageId: 'abla' },
+ });
+ const position = (name: keyof typeof files, marker: string) => ({
+   textDocument: { uri: uri(name) }, position: new PositionMap(files[name]).position(files[name].indexOf(marker) + 1),
+ });
+ type Diagnostic = { code?: string; message: string; range: { start: { line: number; character: number }; end: { line: number; character: number } } };
+ const diagnostics = (message: Message) => message.method === 'textDocument/publishDiagnostics' &&
+   (message.params as { uri: string }).uri === uri('layout-test.ab')
+   ? (message.params as { diagnostics: Diagnostic[] }).diagnostics : undefined;
+
+ open('layout-test.ab');
+ await server.request('textDocument/hover', position('layout-test.ab', 'measure()'));
+ await server.wait(message => diagnostics(message)?.some(d => d.code === 'W_COMPOUND_ASSIGNMENT') === true);
+ await select('main.ab');
+ server.notify('workspace/didChangeWatchedFiles', { changes: [{ uri: uri('abla.toml'), type: 2 }] });
+ open('main.ab');
+ await server.request('textDocument/hover', position('main.ab', 'measure'));
+ const point = position('layout-test.ab', 'kind');
+ const definition = await server.request('textDocument/definition', point);
+ assert.equal(definition.error, undefined);
+ assert.deepEqual(definition.result, [{ uri: uri('paint.ab'), range: { start: { line: 1, character: 14 }, end: { line: 1, character: 18 } } }]);
+ const hover = await server.request('textDocument/hover', point);
+ assert.match(JSON.stringify(hover.result), /kind/);
+ const where = await server.request('textDocument/references', { ...point, context: { includeDeclaration: true } });
+ assert.equal(where.error, undefined);
+ assert.match(JSON.stringify(where.result), /paint\.ab/);
+ const afterSwitch = server.messages.map(diagnostics).filter(d => d !== undefined).at(-1);
+ assert.ok(afterSwitch?.some(d => d.code === 'W_COMPOUND_ASSIGNMENT'), JSON.stringify(afterSwitch));
+
+ const target = position('layout.ab', 'measure');
+ const refs = await server.request('textDocument/references', { ...target, context: { includeDeclaration: true } });
+ assert.equal(refs.error, undefined);
+ if (!JSON.stringify(refs.result).includes('layout-test.ab')) {
+   await server.wait(m => (m.method === 'window/showMessage' || m.method === 'window/showMessageRequest') &&
+     JSON.stringify(m.params).includes('Partial references'));
+ }
+ const rename = await server.request('textDocument/rename', { ...target, newName: 'measureWidth' });
+ assert.equal(rename.error, undefined, JSON.stringify(rename.error));
+ const edits = rename.result as { changes?: Record<string, unknown[]> };
+ assert.equal(edits.changes?.[uri('layout-test.ab')]?.length, 1, JSON.stringify(rename.result));
+});
+
+test("missing destination text keeps known references and prevents a partial rename", async t => {
+  const f = await fixture();
+  const server = new Server([path.resolve("test/fixtures/fake-graph-ablac.mjs"), "missing-source"]);
+  t.after(async () => { await server.stop().catch(() => undefined); await fs.rm(f.root, { recursive: true }); });
+  await server.start(f.root, { path: process.execPath });
+  server.notify("textDocument/didOpen", { textDocument: { uri: f.uri, languageId: "abla", version: 1, text: f.text } });
+  const point = { textDocument: { uri: f.uri }, position: { line: 1, character: 5 } };
+  const refs = await server.request("textDocument/references", { ...point, context: { includeDeclaration: true } });
+  assert.equal(refs.error, undefined);
+  assert.equal((refs.result as unknown[]).length, 2);
+  await server.wait(m => m.method?.startsWith("window/showMessage") === true && JSON.stringify(m.params).includes("missing.ab"));
+  const rename = await server.request("textDocument/rename", { ...point, newName: "another" });
+  assert.equal(rename.result, undefined);
+  assert.match(rename.error?.message ?? "", /missing\.ab/);
+});

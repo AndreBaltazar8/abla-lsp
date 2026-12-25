@@ -22,7 +22,7 @@ createInterface({input:process.stdin}).on('line',line=>{
   if(params.analysisMode==='graph-v2' && mode!=='graph2' && mode!=='ignore'){error(id,'unsupported_analysis_mode','this compiler has graph-v1 only');return;}
   stable=params.analysisMode==='graph-v2' && mode==='graph2';
   graph=(params.analysisMode==='graph-v1'||stable) && mode!=='ignore';
-  write(id,{compilerVersion:'test',protocolVersion:1,capabilities:graph?['module-graph-analysis-v1','no-eval-ct','analysis-fields-v1',...(mode==='ownership' && params.ownershipOnSave ? ['analysis-ownership-v1'] : []),...(stable?['stable-declaration-ids-v1','analysis-since-v1']:[]),...(mode==='graph-no-queries'?[]:['analysis-queries-v1']),...(mode==='hierarchy'?['analysis-hierarchy-v1']:[]),...(mode==='imports'?['analysis-importable-v1']:[]),...(mode==='members'?['analysis-members-v1']:[])]:['declarations']});return;
+  write(id,{compilerVersion:'test',protocolVersion:1,capabilities:graph?['module-graph-analysis-v1','no-eval-ct','analysis-fields-v1',...(mode==='ownership' && params.ownershipOnSave ? ['analysis-ownership-v1'] : []),...(stable?['stable-declaration-ids-v1','analysis-since-v1']:[]),...(mode==='graph-no-queries'?[]:['analysis-queries-v1']),...(mode==='hierarchy'?['analysis-hierarchy-v1']:[]),...(mode==='missing-source'?['analysis-document-v1']:[]),...(mode==='imports'?['analysis-importable-v1']:[]),...(mode==='members'?['analysis-members-v1']:[])]:['declarations']});return;
  }
  if(method==='document/open'||method==='document/change'){documents.set(params.uri,{uri:params.uri,version:params.version,text:params.text});revision++;write(id,null);return;}
  if(method==='document/close'){documents.delete(params.uri);revision++;write(id,null);return;}
@@ -75,7 +75,9 @@ createInterface({input:process.stdin}).on('line',line=>{
    const impls=docs.flatMap(d=>{const at=d.text.indexOf('Impl');return at<0||!occurrence?[]:[{id:d.uri+'#Impl',name:'Impl',kind:'class',uri:d.uri,range:{start:bytes(d.text,at),end:bytes(d.text,at+4)},selectionRange:{start:bytes(d.text,at),end:bytes(d.text,at+4)},detail:'class Impl',topLevel:true}];});
    write(id,{revision:String(revision),complete:pending.length===0,pending,value:impls});return;
   }
+  if(mode==='missing-source' && method==='query/document'){write(id,{revision:String(revision),document:null});return;}
   const value=method==='query/definition'?symbol:method==='query/hover'?(occurrence?{range:occurrence.range,type:'i64',symbol}:null):occurrence?doc.occurrences.map(o=>({uri:doc.uri,range:o.range})):[];
+  if(mode==='missing-source' && method==='query/references')value.push({uri:new URL('missing.ab',params.uri).href,range:{start:0,end:6}});
   write(id,{revision:String(revision),complete:pending.length===0,pending,value});return;
  }
  if(method==='refactor/validate'){write(id,{valid:true});return;}

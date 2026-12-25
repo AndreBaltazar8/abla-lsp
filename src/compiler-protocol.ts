@@ -93,6 +93,8 @@ export interface CompilerMembers {
 export interface CompilerQueryResult<Value> extends Pick<CompilerGraphMetadata, "complete" | "pending"> {
   readonly revision: string;
   readonly value: Value;
+  readonly referencesIncomplete?: boolean;
+  readonly missingSource?: string;
   /** A query outside the entry graph may refer to a source only its own revision has. */
   readonly sources?: readonly { readonly uri: string; readonly text: string }[];
 }
@@ -182,6 +184,7 @@ export type CompilerMethod =
   | "document/close"
   | "analyze"
   | "query/members"
+  | "query/document"
   | "query/importable"
   | "query/missingImports"
   | "query/ownership"
