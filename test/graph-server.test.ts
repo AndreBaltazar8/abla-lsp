@@ -708,6 +708,43 @@ test("top-level import completion filters context, competing providers and stale
   assert.deepEqual((await trace(log)).filter(r => r.method === "query/importable").map(r => r.params.prefix), ["ta", "tak", "cap"]);
 });
 
+test("a syntax pass does not clear an unchanged error or offer a stale spelling repair", {
+  skip: real === undefined, timeout: 30000,
+}, async t => {
+  const f = await fixture();
+  const server = new Server();
+  t.after(async () => { await server.stop().catch(() => undefined); await fs.rm(f.root, { recursive: true }); });
+  await server.start(f.root, { path: real! });
+  const doc = { uri: f.uri };
+  const broken = f.text.replace("= target()", "= targe()");
+  server.notify("textDocument/didOpen", { textDocument: { ...doc, languageId: "abla", version: 1, text: broken } });
+  type Push = { uri: string; version: number; diagnostics: { range: unknown; data?: unknown }[] };
+  const push = (m: Message) => m.method === "textDocument/publishDiagnostics" ? m.params as Push : undefined;
+  const wait = (v: number, error: boolean) => server.wait(m => {
+    const p = push(m);
+    return p?.uri === f.uri && p.version === v && Boolean(p.diagnostics.length) === error;
+  });
+  const first = push(await wait(1, true))!;
+  const diagnostic = first.diagnostics[0]!;
+  assert.ok(diagnostic.data);
+  const actions = () => server.request("textDocument/codeAction", {
+    textDocument: doc, range: diagnostic.range, context: { diagnostics: [diagnostic], only: ["quickfix"] },
+  });
+  assert.ok(((await actions()).result as unknown[]).length > 0);
+  const edit = (version: number, line: number, character: number, text: string) => {
+    const at = { line, character };
+    server.notify("textDocument/didChange", { textDocument: { ...doc, version },
+      contentChanges: [{ range: { start: at, end: at }, text }] });
+  };
+  edit(2, 3, 0, "// notes");
+  await wait(2, true);
+  edit(3, 2, "fun main: int = targe".length, "t");
+  await wait(3, false);
+  assert.deepEqual((await actions()).result, [], "the client still holds the old fix");
+  assert.ok(!server.messages.some(m => push(m)?.version === 2 && !push(m)?.diagnostics.length),
+    "provisional empty diagnostics hid an unchanged error");
+});
+
 test("quoted imports complete the current path segment, including in an incomplete graph", {
   skip: real === undefined, timeout: 30000,
 }, async t => {

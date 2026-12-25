@@ -84,7 +84,7 @@ import {
 } from "./editor-features.js";
 import type { AblaDiagnostic, AblaSymbol, DocumentAnalysis } from "./model.js";
 import { implementationsOf, subtypesOf, supertypeIds } from "./hierarchy.js";
-import { dataFixes, diagnosticData, diagnosticMessage } from "./diagnostics.js";
+import { diagnosticData, diagnosticMessage } from "./diagnostics.js";
 import { WorkspaceIndex, type EditResult, type RenameRequest, type ResolvedSymbol } from "./index.js";
 import { PositionMap } from "./positions.js";
 import {
@@ -399,6 +399,12 @@ function messageWithNotes(message: string, related: readonly { readonly location
 // from the semantic index and preserve pending sites on every republish.
 const ownership = new Map<string, readonly AblaDiagnostic[]>();
 const saves = new Map<string, symbol>();
+const provisionalClears = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelClear(uri: string): void {
+  clearTimeout(provisionalClears.get(uri));
+  provisionalClears.delete(uri);
+}
 
 function republish(uri: string): void {
   const analysis = index.document(uri);
@@ -415,6 +421,7 @@ function clearOwnership(): void {
 }
 
 function publishDiagnostics(analysis: DocumentAnalysis, pending: readonly CompilerPendingDiagnostic[] = []): void {
+  cancelClear(analysis.uri);
   const positions = new PositionMap(analysis.text);
   connection.sendDiagnostics({
     uri: analysis.uri,
@@ -891,12 +898,25 @@ documents.onDidOpen((event) => {
 
 documents.onDidChangeContent((event) => {
   clearOwnership();
-  publishDiagnostics(index.upsert(event.document.uri, event.document.version, event.document.getText()));
+  const { uri, version } = event.document;
+  const previous = index.document(uri);
+  const syntax = index.upsert(uri, version, event.document.getText());
+  // An empty syntax pass says nothing about a previous semantic error.
+  // Wait for this revision, with a fallback if analysis stalls or fails.
+  if (compilerWorkspace && !syntax.diagnostics.length && (provisionalClears.has(uri) ||
+      (previous?.authority === "compiler" && previous.diagnostics.length > 0))) {
+    cancelClear(uri);
+    provisionalClears.set(uri, setTimeout(() => {
+      provisionalClears.delete(uri);
+      if (documents.get(uri)?.version === version && index.document(uri) === syntax) publishDiagnostics(syntax);
+    }, 500));
+  } else publishDiagnostics(syntax);
   updateCompilerDocument("change", event.document);
 });
 
 documents.onDidClose((event) => {
   clearOwnership();
+  cancelClear(event.document.uri);
   connection.sendDiagnostics({ uri: event.document.uri, diagnostics: [] });
   void compilerWorkspace
     ?.close(event.document.uri)
@@ -1757,8 +1777,14 @@ connection.onCodeAction(async (params) => {
     }
     for (const diagnostic of params.context.diagnostics) {
       if (diagnostic.source !== "ablac") continue;
-      // The compiler's own fixes (a did-you-mean, a missing import) come as edits in the diagnostic's data.
-      const given = dataFixes(diagnostic.data);
+      // The editor may still have the previous publication. Take fixes only
+      // from the current analysis, even if the same error moved or changed.
+      const headline = (typeof diagnostic.message === "string" ? diagnostic.message : diagnostic.message.value).split("\n", 1)[0];
+      const current = analysis.diagnostics.find(d => d.code === diagnostic.code &&
+        d.range.start === positions.offset(diagnostic.range.start) && d.range.end === positions.offset(diagnostic.range.end) &&
+        diagnosticMessage(d).split("\n", 1)[0] === headline);
+      if (!current) continue;
+      const given = diagnosticData(current, positions)?.fixes ?? [];
       for (const fix of given) {
         // Several diagnostics can ask for the same import: one action for it.
         if (actions.some((action) => action.title === fix.title && JSON.stringify(action.edit) === JSON.stringify({ changes: { [analysis.uri]: fix.edits.map((edit) => ({ range: edit.range, newText: edit.newText })) } }))) continue;
@@ -1860,7 +1886,7 @@ connection.onCodeAction(async (params) => {
     }
   }
   if (semanticActions && analysis.authority === "compiler") actions.push(...refactorActions(analysis, params.range, params.context.only));
-  return actions;
+  return index.document(analysis.uri)?.text === analysis.text ? actions : [];
 });
 
 /**
