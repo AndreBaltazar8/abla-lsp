@@ -104,7 +104,7 @@ import {
   type RemoveDeadCodeRequest,
   type ToggleCompileTimeRequest,
 } from "./refactors.js";
-import { identifierAt, importCompletionContext, SyntaxAnalyzer } from "./source.js";
+import { codeAtCursor, identifierAt, importCompletionContext, SyntaxAnalyzer } from "./source.js";
 import { removeUnusedDeclaration, removeUnusedLocal, withPreview, type TextRemoval } from "./unused-fixes.js";
 import {
   applyStagedRecipe,
@@ -1204,6 +1204,7 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
   if (analysis === undefined) return [];
   const positions = new PositionMap(analysis.text);
   const offset = positions.offset(params.position);
+  if (!codeAtCursor(analysis.text.slice(0, offset))) return [];
   let begin = offset;
   while (begin > 0 && /[A-Za-z0-9_]/.test(analysis.text[begin - 1] ?? "")) begin -= 1;
   const isMember = begin > 0 && analysis.text[begin - 1] === ".";

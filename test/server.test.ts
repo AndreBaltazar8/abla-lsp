@@ -167,6 +167,39 @@ function sourceRange(text: string, needle: string, from = 0) {
   };
 }
 
+test("completion distinguishes comments and literal text from interpolated code", async (t) => {
+  const client = new LspClient();
+  t.after(() => client.stop());
+  await client.request("initialize", {
+    processId: process.pid, rootUri: null, capabilities: {},
+    initializationOptions: { compiler: { enabled: false } },
+  });
+  client.notify("initialized", {});
+  const uri = "file:///workspace/strings.ab";
+  const prefix = "fun greeting(): string = \"hello\"\n";
+  client.notify("textDocument/didOpen", { textDocument: { uri, languageId: "abla", version: 1, text: prefix } });
+  let version = 1;
+  let previous = "";
+  const complete = async (tail: string) => {
+    const start = { line: 1, character: 0 };
+    const position = { line: 1, character: tail.length };
+    client.notify("textDocument/didChange", {
+      textDocument: { uri, version: ++version },
+      contentChanges: [{ range: { start, end: { ...start, character: previous.length } }, text: tail }],
+    });
+    previous = tail;
+    const reply = await client.request("textDocument/completion", { textDocument: { uri }, position });
+    assert.equal(reply.error, undefined);
+    return (reply.result as { label: string }[]).map(item => item.label);
+  };
+  for (const tail of ['// gree', '/* gree', '"gree', "'gree", '"""gree', '"\\$gree', '"${foo("gree', '"${ // gree']) {
+    assert.deepEqual(await complete(tail), [], tail);
+  }
+  for (const tail of ['gree', '/* */ gree', '"${gree', '"$gree', '"${foo("x", gree']) {
+    assert.ok((await complete(tail)).includes("greeting"), tail);
+  }
+});
+
 test("stdio server initializes and serves symbols and rename", async () => {
   const client = new LspClient();
   const initialize = await client.request("initialize", {

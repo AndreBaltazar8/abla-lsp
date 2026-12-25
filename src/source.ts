@@ -36,7 +36,7 @@ const identifierPart = /[A-Za-z0-9_]/;
 
 // Treat a whole string as one token, including quotes inside its interpolations.
 // An unfinished literal at the cursor consumes the rest of the scanned prefix.
-function literalEnd(text: string, start: number): number {
+function literalEnd(text: string, start: number): number | "code" | "text" {
   const close: string[] = [];
   let i = start;
   while (i < text.length) {
@@ -47,21 +47,47 @@ function literalEnd(text: string, start: number): number {
     } else if (end === '"' || end === "'") {
       if (ch === "\\") i++;
       else if (end === '"' && ch === "$" && text[i] === "{") { i++; close.push("}"); }
+      else if (end === '"' && ch === "$" && identifierStart.test(text[i] ?? "")) {
+        while (identifierPart.test(text[i] ?? "")) i++;
+        if (i === text.length) return "code";
+      }
     } else if (ch === '"' && text.startsWith('""', i)) {
       const stop = text.indexOf('"""', i + 2);
-      if (stop < 0) return -1;
+      if (stop < 0) return "text";
       i = stop + 3;
     } else if (ch === '"' || ch === "'") close.push(ch);
     else if (ch === "{") close.push("}");
-    else if (ch === "/" && text[i] === "/") i = lineEnd(text, i);
+    else if (ch === "/" && text[i] === "/") {
+      i = lineEnd(text, i);
+      if (i === text.length) return "text";
+    }
     else if (ch === "/" && text[i] === "*") {
       const stop = text.indexOf("*/", i + 1);
-      if (stop < 0) return -1;
+      if (stop < 0) return "text";
       i = stop + 2;
     }
     if (!close.length) return i;
   }
-  return -1;
+  return close.at(-1) === "}" ? "code" : "text";
+}
+
+/** The cursor may still be inside a comment or literal when the file doesn't parse. */
+export function codeAtCursor(prefix: string): boolean {
+  for (let i = 0; i < prefix.length;) {
+    if (prefix.startsWith("//", i)) {
+      i = lineEnd(prefix, i);
+      if (i === prefix.length) return false;
+    } else if (prefix.startsWith("/*", i)) {
+      const stop = prefix.indexOf("*/", i + 2);
+      if (stop < 0) return false;
+      i = stop + 2;
+    } else if (prefix[i] === '"' || prefix[i] === "'") {
+      const end = literalEnd(prefix, i);
+      if (typeof end !== "number") return end === "code";
+      i = end;
+    } else i++;
+  }
+  return true;
 }
 
 function scan(text: string): ScanResult {
@@ -108,7 +134,7 @@ function scan(text: string): ScanResult {
     if (character === '"' || character === "'") {
       const begin = offset;
       const end = literalEnd(text, begin);
-      offset = end < 0 ? text.length : end;
+      offset = typeof end === "number" ? end : text.length;
       tokens.push({
         kind: "string",
         text: text.slice(begin, offset),
@@ -117,7 +143,7 @@ function scan(text: string): ScanResult {
         depth,
         groupDepth,
       });
-      if (end < 0) {
+      if (typeof end !== "number") {
         diagnostics.push({
           code: "E_UNTERMINATED_STRING",
           message: "unterminated string literal",
