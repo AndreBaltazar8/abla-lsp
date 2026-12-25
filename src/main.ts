@@ -111,7 +111,8 @@ import {
   type StagedRefactorOperation,
 } from "./staged-refactors.js";
 import { checkCallers, mergeCallerEdits, type CallerTarget, type Callers } from "./callers.js";
-import { indexWorkspace } from "./workspace.js";
+import { resolveExecutable } from "./executable-path.js";
+import { importSegments, indexWorkspace } from "./workspace.js";
 
 const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
@@ -486,7 +487,7 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
       referencesProvider: true,
       documentHighlightProvider: true,
       hoverProvider: true,
-      completionProvider: { triggerCharacters: ["."], resolveProvider: true },
+      completionProvider: { triggerCharacters: [".", "/"], resolveProvider: true },
       signatureHelpProvider: { triggerCharacters: ["(", ","], retriggerCharacters: [")", ":", "="] },
       semanticTokensProvider: {
         legend: {
@@ -1197,14 +1198,53 @@ function importConflicts(items: Map<string, CompletionItem>, candidates: readonl
   return conflicts;
 }
 
+// Ask the active graph first. An unfinished import may prevent even the
+// prelude from loading, so allow a sysroot or the installed layout too.
+async function stdlibForImports(uri: string): Promise<string | undefined> {
+  const resolved = () => [...compilerUris].find(u => u.startsWith("file:") && u.includes("/stdlib/abla/"));
+  let source = resolved();
+  if (!source) {
+    await ensureCompilerFacts(uri, false, false);
+    source = resolved();
+  }
+  if (source) return fileURLToPath(source.slice(0, source.lastIndexOf("/stdlib/abla/")) + "/stdlib");
+  if (!compiler) return undefined;
+  if (process.env.ABLA_SYSROOT) return path.join(process.env.ABLA_SYSROOT, "stdlib");
+  const exe = resolveExecutable(compilerConfiguration.path, {
+    workspaceRoots, absoluteOutsideWorkspace: compilerConfiguration.pathConfigured === true,
+  });
+  const installed = exe && await fs.realpath(exe).catch(() => undefined);
+  return installed && path.resolve(path.dirname(installed), "../share/abla/stdlib");
+}
+
 connection.onCompletion(async (params): Promise<CompletionItem[]> => {
-  const version = documents.get(params.textDocument.uri)?.version;
-  if (!(await ensureCompilerFacts(params.textDocument.uri, false, false))) return [];
-  let analysis = index.document(params.textDocument.uri);
-  if (analysis === undefined) return [];
-  const positions = new PositionMap(analysis.text);
+  const uri = params.textDocument.uri;
+  const open = documents.get(uri);
+  const version = open?.version;
+  const text = open?.getText() ?? index.document(uri)?.text;
+  if (text === undefined) return [];
+  const positions = new PositionMap(text);
   const offset = positions.offset(params.position);
-  if (!codeAtCursor(analysis.text.slice(0, offset))) return [];
+  const before = text.slice(0, offset);
+  const quoted = /^[\t ]*(?:export[\t ]+)?import[\t ]+(?:contract[\t ]+)?"([^"\r\n]*)$/.exec(before.slice(before.lastIndexOf("\n") + 1));
+  if (quoted && codeAtCursor(before.slice(0, before.lastIndexOf("\n") + 1))) {
+    const written = quoted[1]!;
+    const split = written.lastIndexOf("/") + 1;
+    const prefix = written.slice(split);
+    const stdlib = written.startsWith("abla/") ? await stdlibForImports(uri) : undefined;
+    const names = await importSegments(uri, written.slice(0, split), workspaceRoots, stdlib);
+    if (documents.get(uri)?.version !== version) return [];
+    const suffix = /^[^/"\r\n]*/.exec(text.slice(offset))![0];
+    const range = positions.range({ start: offset - prefix.length, end: offset + suffix.length });
+    return names.filter(name => name.startsWith(prefix)).map(label => ({
+      label, kind: label.endsWith("/") ? CompletionItemKind.Folder : CompletionItemKind.Module,
+      textEdit: { range, newText: label },
+    }));
+  }
+  if (params.context?.triggerCharacter === "/" || !codeAtCursor(before)) return [];
+  if (!(await ensureCompilerFacts(uri, false, false))) return [];
+  let analysis = index.document(uri);
+  if (!analysis || analysis.text !== text) return [];
   let begin = offset;
   while (begin > 0 && /[A-Za-z0-9_]/.test(analysis.text[begin - 1] ?? "")) begin -= 1;
   const isMember = begin > 0 && analysis.text[begin - 1] === ".";

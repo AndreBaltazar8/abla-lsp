@@ -708,6 +708,43 @@ test("top-level import completion filters context, competing providers and stale
   assert.deepEqual((await trace(log)).filter(r => r.method === "query/importable").map(r => r.params.prefix), ["ta", "tak", "cap"]);
 });
 
+test("quoted imports complete the current path segment, including in an incomplete graph", {
+  skip: real === undefined, timeout: 30000,
+}, async t => {
+  const f = await fixture();
+  const server = new Server();
+  t.after(async () => { await server.stop().catch(() => undefined); await fs.rm(f.root, { recursive: true }); });
+  await fs.writeFile(path.join(f.root, "greeting.ab"), "fun greeting(): string = \"hello\"\n");
+  await server.start(f.root, { path: real! });
+  const doc = { uri: f.uri };
+  let version = 1;
+  let line = 'import "abla/te"';
+  const rest = '\nimport "abla/io"\nfun main { println("hello") }\n';
+  server.notify("textDocument/didOpen", { textDocument: { ...doc, languageId: "abla", version, text: line + rest } });
+  async function complete(next: string) {
+    if (line !== next) {
+      server.notify("textDocument/didChange", { textDocument: { ...doc, version: ++version },
+        contentChanges: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: line.length } }, text: next }] });
+      line = next;
+    }
+    const position = { line: 0, character: line.length - Number(line.endsWith('"')) };
+    const reply = await server.request("textDocument/completion", { textDocument: doc, position, context: { triggerKind: 1 } });
+    assert.equal(reply.error, undefined);
+    return reply.result as CompletionItem[];
+  }
+  const modules = await complete(line);
+  assert.deepEqual(modules.find(item => item.label === "text")?.textEdit, {
+    range: { start: { line: 0, character: 13 }, end: { line: 0, character: 15 } }, newText: "text",
+  });
+  assert.ok(!(await complete('import "abla/"')).some(item => item.label === "println"));
+  for (const prefix of ['import "gree"', 'export import "./gree', 'import contract "gree"']) {
+    assert.deepEqual((await complete(prefix)).map(item => item.label), ["greeting.ab"], prefix);
+  }
+  assert.ok((await complete('import "abla/te')).some(item => item.label === "text"));
+  assert.deepEqual(await complete('// import "gree'), []);
+  assert.deepEqual(await complete('import "../"'), []);
+});
+
 test("real graph LSP top-level import completes jsonParse once and respects a local shadow", {
   skip: !real && !process.env.ABLA_COMPILER ? "set ABLA_COMPILER or ABLA_COMPILER_GRAPH" : false, timeout: 60_000,
 }, async context => {

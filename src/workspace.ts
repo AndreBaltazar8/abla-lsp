@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import type { Dirent } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Connection } from "vscode-languageserver/node";
 import { compilerScope, ownedSource } from "./compiler-workspace.js";
 import { compilerUriKey } from "./encoding.js";
@@ -36,6 +36,43 @@ async function sourceFiles(root: string): Promise<string[]> {
     }
   }
   return result.sort();
+}
+
+/** List one directory. Never use an absolute path supplied by an import,
+ * and don't follow relative paths outside the workspace or the stdlib. */
+export async function importSegments(
+  uri: string, directory: string, roots: readonly string[], stdlib: string | undefined,
+): Promise<string[]> {
+  if (!uri.startsWith("file:") || /[\\:\0]/.test(directory) || directory.startsWith("/")) return [];
+  const library = directory.startsWith("abla/");
+  const names: string[] = [];
+  if (!directory) names.push("abla/");
+  try {
+    let dir: string;
+    if (library) {
+      if (!stdlib || directory.split("/").includes("..")) return [];
+      const root = await fs.realpath(path.join(stdlib, "abla"));
+      dir = await fs.realpath(path.join(stdlib, directory));
+      if (dir !== root && !dir.startsWith(root + path.sep)) return [];
+    } else {
+      dir = await fs.realpath(path.resolve(path.dirname(fileURLToPath(uri)), directory));
+      if (!ownedSource(pathToFileURL(path.join(dir, "file.ab")).href, roots)) return [];
+    }
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || /["\\\r\n$]/.test(entry.name)) continue;
+      if (entry.isDirectory() && !ignoredDirectories.has(entry.name)) {
+        if (library) {
+          const children = await fs.readdir(path.join(dir, entry.name), { withFileTypes: true }).catch(() => []);
+          if (children.some(c => c.isFile() && c.name === "entry.ab")) names.push(entry.name);
+          if (children.some(c => c.isDirectory() && !c.name.startsWith("."))) names.push(entry.name + "/");
+        } else if (ownedSource(pathToFileURL(path.join(dir, entry.name)).href, roots)) names.push(entry.name + "/");
+      } else if (!library && entry.isFile() && entry.name.endsWith(".ab") && path.join(dir, entry.name) !== fileURLToPath(uri)) {
+        names.push(entry.name);
+      }
+    }
+  } catch { /* Missing or unreadable directories supply no paths. */ }
+  return names.sort();
 }
 
 export async function indexWorkspace(
