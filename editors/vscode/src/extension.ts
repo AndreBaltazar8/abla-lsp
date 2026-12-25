@@ -6,6 +6,7 @@ import {
   type LanguageClientOptions,
   type ServerOptions,
 } from "vscode-languageclient/node";
+import { keepOwnCommands } from "./commands";
 import { registerDebugging } from "./debug";
 import { toolPath } from "./executables";
 
@@ -357,35 +358,41 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       void client?.restart();
     }
   }));
+  const own = new Set<string>();
+  const command = (name: string, run: (...args: any[]) => unknown): vscode.Disposable => {
+    own.add(name);
+    return vscode.commands.registerCommand(name, run);
+  };
   context.subscriptions.push(
-    vscode.commands.registerCommand("abla.runTest", runTest),
-    vscode.commands.registerCommand("abla.debugTest", debugTest),
-    vscode.commands.registerCommand("abla.moveDeclarations", moveDeclarations),
-    vscode.commands.registerCommand("abla.moveTypes", moveDeclarations),
-    vscode.commands.registerCommand("abla.splitDeclarations", moveDeclarations),
-    vscode.commands.registerCommand("abla.mergeDeclarations", moveDeclarations),
-    vscode.commands.registerCommand("abla.bulkRename", bulkRename),
-    vscode.commands.registerCommand("abla.changeSignature", changeSignature),
-    vscode.commands.registerCommand("abla.extractFunction", extractFunction),
-    vscode.commands.registerCommand("abla.functionToMethod", functionToMethod),
-    vscode.commands.registerCommand("abla.methodToFunction", methodToFunction),
-    vscode.commands.registerCommand("abla.inlineSymbol", inlineSymbol),
-    vscode.commands.registerCommand("abla.introduceLocal", () => introduceBinding("local")),
-    vscode.commands.registerCommand("abla.introduceConstant", () => introduceBinding("topLevel")),
-    vscode.commands.registerCommand("abla.changeBindingKind", changeBindingKind),
-    vscode.commands.registerCommand("abla.promoteLocal", promoteLocal),
-    vscode.commands.registerCommand("abla.extractInterface", extractInterface),
-    vscode.commands.registerCommand("abla.generateDeclaration", generateDeclaration),
-    vscode.commands.registerCommand("abla.repairOwnership", repairOwnership),
-    vscode.commands.registerCommand("abla.makeCompileTime", () => toggleCompileTime(true)),
-    vscode.commands.registerCommand("abla.makeRuntime", () => toggleCompileTime(false)),
-    vscode.commands.registerCommand("abla.removeDeadCode", removeDeadCode),
-    vscode.commands.registerCommand("abla.applyRefactorRecipe", applyRecipe),
-    vscode.commands.registerCommand(
+    command("abla.runTest", runTest),
+    command("abla.debugTest", debugTest),
+    command("abla.moveDeclarations", moveDeclarations),
+    command("abla.moveTypes", moveDeclarations),
+    command("abla.splitDeclarations", moveDeclarations),
+    command("abla.mergeDeclarations", moveDeclarations),
+    command("abla.bulkRename", bulkRename),
+    command("abla.changeSignature", changeSignature),
+    command("abla.extractFunction", extractFunction),
+    command("abla.functionToMethod", functionToMethod),
+    command("abla.methodToFunction", methodToFunction),
+    command("abla.inlineSymbol", inlineSymbol),
+    command("abla.introduceLocal", () => introduceBinding("local")),
+    command("abla.introduceConstant", () => introduceBinding("topLevel")),
+    command("abla.changeBindingKind", changeBindingKind),
+    command("abla.promoteLocal", promoteLocal),
+    command("abla.extractInterface", extractInterface),
+    command("abla.generateDeclaration", generateDeclaration),
+    command("abla.repairOwnership", repairOwnership),
+    command("abla.makeCompileTime", () => toggleCompileTime(true)),
+    command("abla.makeRuntime", () => toggleCompileTime(false)),
+    command("abla.removeDeadCode", removeDeadCode),
+    command("abla.applyRefactorRecipe", applyRecipe),
+    command(
       "abla.applyStagedRefactorRecipe",
       () => applyRecipe("abla.applyStagedRefactorRecipe"),
     ),
   );
+  keepOwnCommands(client.getFeature(ExecuteCommandRequest.method), own);
   await client.start();
 }
 

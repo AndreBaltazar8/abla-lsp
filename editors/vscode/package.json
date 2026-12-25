@@ -42,7 +42,7 @@
   "scripts": {
     "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.cjs && esbuild ../../src/main.ts --bundle --platform=node --format=cjs --outfile=dist/server.cjs",
     "check": "tsc --noEmit -p tsconfig.json",
-    "test": "npm run check && npm run build",
+    "test": "npm run check && npm run build && node test/commands.cjs",
     "package": "npm test && vsce package --no-dependencies"
   },
   "contributes": {
