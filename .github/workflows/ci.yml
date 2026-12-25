@@ -39,7 +39,7 @@ jobs:
         # Exercise the current protocol once, without repeating both macOS installs.
         include:
           - os: ubuntu-24.04
-            compiler: "0.2.96"
+            compiler: "0.2.97"
             graph: true
     runs-on: ${{ matrix.os }}
     steps:
