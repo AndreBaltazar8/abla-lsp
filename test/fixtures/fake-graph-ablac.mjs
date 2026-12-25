@@ -39,7 +39,9 @@ createInterface({input:process.stdin}).on('line',line=>{
    else{shown=values.filter(d=>previous.get(d.uri)!==current.get(d.uri));delta={since:params.since,full:false,unchanged:values.filter(d=>previous.get(d.uri)===current.get(d.uri)).map(d=>d.uri),removed:[...previous.keys()].filter(uri=>!current.has(uri))};}
   }
   if(stable)generations.set(String(revision),current);
-  write(id,{revision:String(revision),documents:shown,...(graph?{analysisMode:stable?'graph-v2':'graph-v1',complete:pending.length===0,pending,entry:'main.ab',...(fields===undefined?{}:{fields}),...delta}:{})});return;
+  const issues = process.env.ABLA_FAKE_ISSUES && docs.some(d => d.text.includes('manifestIssue'))
+    ? JSON.parse(process.env.ABLA_FAKE_ISSUES) : undefined;
+  write(id,{revision:String(revision),documents:shown,issues,...(graph?{analysisMode:stable?'graph-v2':'graph-v1',complete:pending.length===0,pending,entry:'main.ab',...(fields===undefined?{}:{fields}),...delta}:{})});return;
  }
  if(method==='query/ownership' && mode==='ownership'){
   const token={...params,phase:'ownership'};

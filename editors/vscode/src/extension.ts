@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import {
   ExecuteCommandRequest,
   LanguageClient,
+  State,
   TransportKind,
   type LanguageClientOptions,
   type ServerOptions,
@@ -393,6 +394,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ),
   );
   keepOwnCommands(client.getFeature(ExecuteCommandRequest.method), own);
+  // Keep the language selector Abla-only. The server just needs to know
+  // when byte offsets into the on-disk manifest cannot be used in the editor.
+  const dirty = new Set<string>();
+  const manifestChanged = (document: vscode.TextDocument, closed = false) => {
+    if (document.uri.scheme !== "file" || !document.uri.path.endsWith("/abla.toml")) return;
+    const uri = document.uri.toString();
+    const changed = !closed && document.isDirty;
+    if (dirty.has(uri) === changed || !client?.isRunning()) return;
+    if (changed) dirty.add(uri);
+    else dirty.delete(uri);
+    void client.sendNotification("abla/manifestDirty", { uri, dirty: changed });
+  };
+  context.subscriptions.push(
+    client.onDidChangeState(({ newState }) => {
+      if (newState !== State.Running) return;
+      dirty.clear();
+      for (const document of vscode.workspace.textDocuments) manifestChanged(document);
+    }),
+    vscode.workspace.onDidChangeTextDocument(event => manifestChanged(event.document)),
+    vscode.workspace.onDidCloseTextDocument(document => manifestChanged(document, true)),
+    vscode.workspace.onDidSaveTextDocument(document => manifestChanged(document)),
+  );
   await client.start();
 }
 

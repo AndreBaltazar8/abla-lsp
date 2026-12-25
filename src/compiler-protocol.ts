@@ -23,12 +23,19 @@ export interface CompilerPendingDiagnostic {
   readonly range: OffsetRange;
   readonly message: string;
 }
+export interface CompilerProjectIssue {
+  readonly code: string;
+  readonly message: string;
+  readonly uri?: string;
+  /** UTF-8 bytes in the manifest on disk, outside the graph's Abla documents. */
+  readonly range?: OffsetRange;
+}
 export interface CompilerGraphMetadata {
   readonly analysisMode?: "graph-v1" | "graph-v2";
   readonly entry?: string;
   readonly complete?: boolean;
   readonly pending?: readonly CompilerPendingDiagnostic[];
-  readonly issues?: readonly { readonly code: string; readonly message: string }[];
+  readonly issues?: readonly CompilerProjectIssue[];
   readonly fields?: readonly CompilerAnalysisField[];
   /** Work the compiler leaves to an analyze with nothing changed (e.g. "outside-types": an open file the entry does not
    *  import, typed on its own). A client that ignores it gets that file's parse errors only. */

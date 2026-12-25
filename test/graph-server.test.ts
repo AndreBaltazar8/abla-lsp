@@ -1073,3 +1073,51 @@ test("builtin extension completions use the compiler prelude without an import",
     assert.deepEqual((reply.result as CompletionItem[]).filter(i=>i.label===name).map(i=>i.additionalTextEdits),[undefined],prefix);
   }
 });
+
+for (const mode of ["graph", "graph2"]) test("manifest issues use byte offsets and clear on " + mode, async t => {
+  const f = await fixture();
+  const log = path.join(f.root, "trace");
+  const file = path.join(f.root, "abla.toml");
+  const uri = pathToFileURL(file).href;
+  const before = "# café 🍋\r\n";
+  const line = 'entry = "🍎';
+  const range = { start: Buffer.byteLength(before), end: Buffer.byteLength(before + line) };
+  await fs.writeFile(file, before + line);
+  const issues = [
+    { code: "E_PACKAGE_MANIFEST", message: "missing quote", uri, range },
+    { code: "E_PACKAGE_LOCK_MISSING", message: "run ablac package update", uri, range: { start: 0, end: 0 } },
+    { code: "E_ANALYSIS_SCOPE", message: "old scope issue" },
+  ];
+  const server = new Server([path.resolve("test/fixtures/fake-graph-ablac.mjs"), mode, log],
+    { ABLA_FAKE_ISSUES: JSON.stringify(issues) });
+  t.after(async () => { await server.stop().catch(() => undefined); await fs.rm(f.root, { recursive: true }); });
+  await server.start(f.root, { path: process.execPath });
+  const doc = { uri: f.uri };
+  const publish = async (send: () => void) => {
+    const n = server.messages.length;
+    send();
+    const m = await server.wait(m => server.messages.indexOf(m) >= n && m.method === "textDocument/publishDiagnostics" &&
+      (m.params as { uri: string }).uri === uri);
+    return (m.params as { diagnostics: import("vscode-languageserver/node").Diagnostic[] }).diagnostics;
+  };
+  const text = f.text + "// manifestIssue";
+  const first = await publish(() => server.notify("textDocument/didOpen", {
+    textDocument: { ...doc, version: 1, languageId: "abla", text },
+  }));
+  assert.deepEqual(first.map(d => d.code), ["E_PACKAGE_MANIFEST", "E_PACKAGE_LOCK_MISSING"]);
+  assert.deepEqual(first[0]!.range, { start: { line: 1, character: 0 }, end: { line: 1, character: line.length } });
+  assert.equal(first[1]!.message, "run ablac package update");
+  const dirty = (dirty: boolean) => publish(() => server.notify("abla/manifestDirty", { uri, dirty }));
+  assert.equal((await dirty(true))[0]!.range.start.line, 0);
+  assert.equal((await dirty(false))[0]!.range.start.line, 1);
+  await fs.writeFile(file, "short");
+  const stale = await publish(() => server.notify("workspace/didChangeWatchedFiles", { changes: [{ uri, type: 2 }] }));
+  assert.deepEqual(stale[0]!.range, { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } });
+  const cleared = await publish(() => server.notify("textDocument/didChange", {
+    textDocument: { ...doc, version: 2 }, contentChanges: [{ text: f.text }],
+  }));
+  assert.deepEqual(cleared, []);
+  const requests = await trace(log);
+  assert.equal(requests.some(r => r.method === "analyze" && r.params.since !== undefined), mode === "graph2");
+  assert.ok(!requests.some(r => r.method.startsWith("document/") && r.params.uri === uri));
+});

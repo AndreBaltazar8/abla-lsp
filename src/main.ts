@@ -49,8 +49,8 @@ import {
 import { TextDocument } from "vscode-languageserver-textdocument";
 import { CompilerClient, CompilerProtocolError } from "./compiler-client.js";
 import { CompilerWorkspace, SupersededAnalysis, ownedSource, compilerLocalUri } from "./compiler-workspace.js";
-import { compilerUriKey } from "./encoding.js";
-import type { CompilerWorkspaceSnapshot, CompilerPendingDiagnostic, CompilerQueryMethod, CompilerHierarchyMethod, CompilerHover, CompilerMembers, CompilerImportable, CompilerLocation } from "./compiler-protocol.js";
+import { compilerUriKey, Utf8OffsetMap } from "./encoding.js";
+import type { CompilerProjectIssue, CompilerWorkspaceSnapshot, CompilerPendingDiagnostic, CompilerQueryMethod, CompilerHierarchyMethod, CompilerHover, CompilerMembers, CompilerImportable, CompilerLocation } from "./compiler-protocol.js";
 import {
   ablaKeywords,
   enumCaseSymbols,
@@ -624,7 +624,7 @@ async function startCompiler(): Promise<void> {
         compiler = undefined; compilerRevision = undefined; compilerSnapshot = undefined;
         clearCompilerFacts(new Set());
         void indexWorkspace(connection, index, workspaceRoots);
-        for (const document of documents.all()) publishDiagnostics(index.upsert(document.uri, document.version, document.getText()));
+        for (const document of documents.all()) if (!manifestUri(document.uri)) publishDiagnostics(index.upsert(document.uri, document.version, document.getText()));
         scheduleCompilerRestart(error);
       },
     });
@@ -654,7 +654,7 @@ async function startCompiler(): Promise<void> {
     });
     compiler = candidate; compilerWorkspace = workspace; compilerRestartAttempt = 0;
     connection.console.info(`connected to ablac ${initialized.compilerVersion} analysis protocol 1 (${workspace.stableIds ? "graph-v2" : "graph-v1"})`);
-    for (const document of documents.all()) await workspace.update("open", { uri: document.uri, version: document.version, text: document.getText() });
+    for (const document of documents.all()) if (!manifestUri(document.uri)) await workspace.update("open", { uri: document.uri, version: document.version, text: document.getText() });
     workspace.schedule(0);
   } catch (error) {
     connection.console.warn(`compiler analysis unavailable; continuing in syntax mode: ${String(error)}`);
@@ -682,6 +682,7 @@ function scheduleCompilerRestart(error: Error): void {
 }
 
 function clearCompilerFacts(keep: ReadonlySet<string>): void {
+  if (!compilerSnapshot) publishProjectIssues();
   for (const uri of compilerUris) {
     if (keep.has(uri)) continue;
     const previous = index.document(uri);
@@ -693,6 +694,63 @@ function clearCompilerFacts(keep: ReadonlySet<string>): void {
   }
   compilerUris = new Set(keep);
 }
+
+// Issues belong to the whole answer, even when documents are a delta.
+// Keep manifests out of the Abla index and compiler overlays.
+const dirtyManifests = new Set<string>();
+let issueUris = new Set<string>();
+
+function manifestUri(uri: string): boolean {
+  return compilerLocalUri(uri) && path.basename(fileURLToPath(uri)) === "abla.toml";
+}
+
+function publishProjectIssues(issues: readonly CompilerProjectIssue[] = []): void {
+  const groups = new Map<string, CompilerProjectIssue[]>();
+  for (const issue of issues) {
+    const uri = issue.uri;
+    if (!uri || !manifestUri(uri) || !ownedSource(uri, workspaceRoots)) {
+      connection.console.warn(`${issue.code}: ${issue.message}`);
+      continue;
+    }
+    const group = groups.get(uri) ?? [];
+    group.push(issue);
+    groups.set(uri, group);
+  }
+  for (const uri of issueUris) {
+    if (!groups.has(uri)) connection.sendDiagnostics({ uri, diagnostics: [] });
+  }
+  issueUris = new Set(groups.keys());
+  for (const [uri, group] of groups) {
+    const key = compilerUriKey(uri);
+    const open = documents.all().find(d => compilerUriKey(d.uri) === key);
+    let text = "";
+    if (!dirtyManifests.has(key)) {
+      try { text = readFileSync(fileURLToPath(uri), "utf8"); } catch { /* deleted or unreadable */ }
+      if (open && open.getText() !== text) text = "";
+    }
+    const offsets = new Utf8OffsetMap(text);
+    const positions = new PositionMap(text);
+    const diagnostics = group.map(({ code, message, range }): Diagnostic => {
+      // Reject clamped offsets and positions inside UTF-8 scalars.
+      const span = range && offsets.range(range);
+      const fits = range && span && range.start <= range.end &&
+        offsets.byteOffset(span.start) === range.start && offsets.byteOffset(span.end) === range.end;
+      return { source: "ablac", severity: DiagnosticSeverity.Error, code, message,
+        range: fits ? positions.range(span) : Range.create(0, 0, 0, 0) };
+    });
+    connection.sendDiagnostics({ uri, diagnostics });
+  }
+}
+
+// VS Code only synchronizes Abla sources. It reports whether a manifest
+// differs from disk without sending its contents to the compiler.
+connection.onNotification("abla/manifestDirty", ({ uri, dirty }: { uri: string; dirty: boolean }) => {
+  if (typeof uri !== "string" || !manifestUri(uri)) return;
+  const key = compilerUriKey(uri);
+  if (dirty) dirtyManifests.add(key);
+  else dirtyManifests.delete(key);
+  if (issueUris.size) publishProjectIssues(compilerSnapshot?.issues);
+});
 
 function acceptCompilerSnapshot(snapshot: CompilerWorkspaceSnapshot): void {
   if (compilerRevision !== snapshot.revision) clearOwnership();
@@ -723,7 +781,7 @@ function acceptCompilerSnapshot(snapshot: CompilerWorkspaceSnapshot): void {
     }
   }
   if (snapshot.complete === false) connection.console.info(`compiler graph is pre-CT/incomplete (${snapshot.pending?.length ?? 0} pending site(s))`);
-  for (const issue of snapshot.issues ?? []) connection.console.warn(`${issue.code}: ${issue.message}`);
+  publishProjectIssues(snapshot.issues);
 }
 
 async function ensureCompilerFacts(uri?: string, editing = false, occurrences = true): Promise<boolean> {
@@ -883,6 +941,7 @@ function updateCompilerDocument(method: "open" | "change", document: TextDocumen
 }
 
 documents.onDidSave(async ({ document }) => {
+  if (manifestUri(document.uri)) return compilerWorkspace?.invalidate();
   const workspace = compilerWorkspace;
   const { uri, version } = document;
   if (!workspace?.ownershipOnSave || !compilerLocalUri(uri)) return;
@@ -918,12 +977,14 @@ documents.onDidSave(async ({ document }) => {
 });
 
 documents.onDidOpen((event) => {
+  if (manifestUri(event.document.uri)) return;
   clearOwnership();
   publishDiagnostics(index.upsert(event.document.uri, event.document.version, event.document.getText()));
   updateCompilerDocument("open", event.document);
 });
 
 documents.onDidChangeContent((event) => {
+  if (manifestUri(event.document.uri)) return publishProjectIssues(compilerSnapshot?.issues);
   clearOwnership();
   const { uri, version } = event.document;
   const previous = index.document(uri);
@@ -942,6 +1003,7 @@ documents.onDidChangeContent((event) => {
 });
 
 documents.onDidClose((event) => {
+  if (manifestUri(event.document.uri)) return publishProjectIssues(compilerSnapshot?.issues);
   clearOwnership();
   cancelClear(event.document.uri);
   connection.sendDiagnostics({ uri: event.document.uri, diagnostics: [] });
@@ -1053,7 +1115,7 @@ async function verifyCoverage(targets: CallerTarget[], editing: boolean, token?:
   const generation = workspace.generation;
   const revision = compilerRevision;
   const found = await checkCallers(targets, compilerSnapshot, workspaceRoots,
-    documents.all().filter(d => compilerLocalUri(d.uri)).map(d => ({uri:d.uri, version:d.version, text:d.getText()})),
+    documents.all().filter(d => compilerLocalUri(d.uri) && !manifestUri(d.uri)).map(d => ({uri:d.uri, version:d.version, text:d.getText()})),
     () => new CompilerClient({
       executable: compilerConfiguration.path, workspaceRoots,
       ...(compilerConfiguration.pathConfigured ? {absoluteOutsideWorkspace:true} : {}),
