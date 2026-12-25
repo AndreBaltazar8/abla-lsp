@@ -980,3 +980,47 @@ test("missing destination text keeps known references and prevents a partial ren
   assert.equal(rename.result, undefined);
   assert.match(rename.error?.message ?? "", /missing\.ab/);
 });
+
+test("named argument order and loop variable completion during incremental typing", {
+  skip: real === undefined, timeout: 60000,
+}, async t => {
+  const f = await fixture();
+  const server = new Server();
+  t.after(async () => { await server.stop().catch(() => undefined); await fs.rm(f.root, { recursive: true }); });
+  const lines = [
+    "class Box<T>(val item: T) { fun wrap(by: T): Box<T> = this }",
+    "fun area(width: int, height: int, scale: int = 1): int = width * height * scale",
+    "fun main: int {", "    val xs = [Box(1)]", "    for (bx in xs) {", "        val k = 1", "    }", "    0", "}",
+  ];
+  const text = lines.join("\n") + "\n";
+  await fs.writeFile(f.file, text);
+  await server.start(f.root, { path: real! });
+  const doc = { uri: f.uri };
+  server.notify("textDocument/didOpen", { textDocument: { ...doc, version: 1, languageId: "abla", text } });
+  await server.request("textDocument/hover", { textDocument: doc, position: { line: 1, character: 5 } });
+  let version = 1;
+  async function complete(line: number, value: string) {
+    const start = { line, character: 0 };
+    const position = { line, character: value.length };
+    server.notify("textDocument/didChange", { textDocument: { ...doc, version: ++version },
+      contentChanges: [{ range: { start, end: { line, character: lines[line]!.length } }, text: value }] });
+    lines[line] = value;
+    const reply = await server.request("textDocument/completion", { textDocument: doc, position, context: { triggerKind: 1 } });
+    assert.equal(reply.error, undefined);
+    return reply.result as CompletionItem[];
+  }
+  const loop = await complete(5, "        bx.");
+  assert.match(loop.find(item => item.label === "wrap")?.detail ?? "", /wrap\(by: int\): Box<int>/);
+  await complete(5, "        val k = 1");
+  for (const [prefix, expected] of [
+    ["", ["width", "height", "scale"]], ["1, ", ["height", "scale"]], ["1, height = 2, ", ["scale"]],
+    ["scale = 2, ", ["width", "height"]], ["1, sc", ["scale"]], ["width = ", []], ["1 + ", []],
+  ] as const) {
+    const list = await complete(7, "    area(" + prefix);
+    const named = list.filter(i => i.label.endsWith(" =")).sort((a,b) => a.sortText!.localeCompare(b.sortText!));
+    assert.deepEqual(named.map(i => i.textEdit?.newText), expected.map(name => name + " = "), prefix);
+    for (const item of list.filter(i => i.additionalTextEdits)) {
+      assert.ok(named.every(n => n.sortText! < item.sortText!));
+    }
+  }
+});

@@ -22,6 +22,13 @@ export function callArgumentOffsets(text: string, nameEnd: number, opening?: Gen
   return scanCallArguments(text, nameEnd, undefined, opening);
 }
 
+/** A partial call may end in whitespace or right before its closing parenthesis.
+ * Check whether an identifier here would be the first token of an argument. */
+export function argumentStartsAt(text: string, nameEnd: number, begin: number, opening: GenericOpening): readonly number[] {
+  const starts = scanCallArguments(text.slice(0, begin) + "_", nameEnd, begin, opening);
+  return starts.at(-1) === begin ? starts : [];
+}
+
 // Signature help only needs argument starts through the cursor. Inlay hints
 // and edits still require a matching closing parenthesis.
 function scanCallArguments(text: string, nameEnd: number, through?: number, opening?: GenericOpening): readonly number[] {

@@ -68,6 +68,8 @@ import {
   inferredReturnHints,
   parameterNameHints,
   callContext,
+  argumentStartsAt,
+  callArgumentOffsets,
   genericOpenings,
   foldingRanges,
   formatDocument,
@@ -1318,6 +1320,9 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
       return [...items.values()];
     }
   }
+  if (!isMember && before.includes("(")) {
+    for (const item of namedArgumentItems(analysis, positions, begin, offset, prefix)) items.set("argument:" + item.label, item);
+  }
   for (const symbol of completionSymbols(analysis, offset, begin, compilerMembers?.receiver.type)) {
     if (prefix !== "" && !symbol.name.toLocaleLowerCase().startsWith(prefix)) continue;
     // A compiler that resolves (analysis-resolve-v1) gives the documentation, signature and module of the selected item only
@@ -1478,6 +1483,42 @@ function callCandidates(analysis: DocumentAnalysis, navigation: WorkspaceIndex, 
   }
   if (candidates.length === 0) return null;
   return { candidates, resolvedCall };
+}
+
+function namedArgumentItems(analysis: DocumentAnalysis, positions: PositionMap, begin: number, offset: number, prefix: string): CompletionItem[] {
+  const text = analysis.text;
+  const navigation = navigationIndex(analysis.uri);
+  const opening = genericOpenings(text, call => callCandidates(analysis, navigation, call) !== null);
+  const call = callContext(text, begin, opening);
+  if (!call || /\b(?:fun|class)\s+$/u.test(text.slice(0, call.nameOffset))) return [];
+  const nameEnd = call.explicit?.opening ?? call.nameOffset + call.name.length;
+  const starts = argumentStartsAt(text, nameEnd, begin, opening);
+  if (!starts.length || /^[\w]*\s*=(?!=)/u.test(text.slice(offset))) return [];
+  const match = callCandidates(analysis, navigation, call);
+  if (!match) return [];
+  const given = new Set<string>();
+  let positional = 0;
+  // A complete call may also have named arguments after the cursor.
+  for (const start of new Set([...starts, ...callArgumentOffsets(text, nameEnd, opening)])) {
+    if (start === begin) continue;
+    const name = /^([A-Za-z_]\w*)\s*=(?!=)/u.exec(text.slice(start))?.[1];
+    if (name) given.add(name);
+    else if (start < begin) positional++;
+  }
+  const items: CompletionItem[] = [];
+  const range = positions.range({ start: begin, end: offset });
+  for (const candidate of match.candidates) {
+    candidate.parameters?.forEach((parameter, i) => {
+      const name = parameter.name;
+      if (i < positional || given.has(name) || !name.toLocaleLowerCase().startsWith(prefix)) return;
+      given.add(name);
+      items.push({
+        label: name + " =", filterText: name, kind: CompletionItemKind.Property, detail: parameter.label,
+        sortText: "0-0-" + String(items.length).padStart(6, "0"), textEdit: { range, newText: name + " = " },
+      });
+    });
+  }
+  return items;
 }
 
 connection.onSignatureHelp(async (params) => {
