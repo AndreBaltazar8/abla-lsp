@@ -63,20 +63,21 @@ export async function indexWorkspace(
 // The background syntax index is capped and may still be loading. Only a
 // negative spelling check is safe outside the compiler graph. Never infer a
 // reference (or apply an edit) from the contents of an unchecked file.
-export async function checkProjectCoverage(
+export async function projectCandidates(
   symbol: AblaSymbol, roots: readonly string[], covered: ReadonlyMap<string, string>,
-  overlays: ReadonlyMap<string, string>,
-): Promise<void> {
-  if (!ownedSource(symbol.uri, roots) || (!symbol.topLevel && ["variable", "parameter", "value"].includes(symbol.kind))) return;
+  overlays: ReadonlyMap<string, string>, signal: AbortSignal,
+): Promise<Map<string, string>> {
+  const candidates = new Map<string, string>();
+  if (!ownedSource(symbol.uri, roots) || (!symbol.topLevel && ["variable", "parameter", "value"].includes(symbol.kind))) return candidates;
   const scope = await compilerScope(symbol.uri, roots, undefined, undefined);
   const root = roots.filter(r => ownedSource(symbol.uri, [r])).sort((a,b) => b.length - a.length)[0];
-  if (!root || !scope) return;
+  if (!root || !scope) return candidates;
   const project = scope.endsWith(".ab") || !ownedSource(symbol.uri, [scope]) ||
     !ownedSource(pathToFileURL(scope).href, [root]) ? root : scope;
   const word = new RegExp("\\b" + symbol.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b");
   const check = (uri: string, text: string) => {
     if (covered.get(compilerUriKey(uri)) !== text && word.test(text)) {
-      throw new Error(`Cannot verify references to '${symbol.name}' in ${uri}. Open this file in the project and retry.`);
+      candidates.set(uri, text);
     }
   };
   const pending = [project];
@@ -93,10 +94,12 @@ export async function checkProjectCoverage(
       if (entry.isFile() && file.endsWith(".ab") && !overlays.has(uri)) files.push(file);
     }
     for (let i = 0; i < files.length; i += 16) {
+      signal.throwIfAborted();
       const chunk = files.slice(i, i + 16);
       const texts = await Promise.all(chunk.map(file => fs.readFile(file, "utf8")));
       chunk.forEach((file, j) => check(pathToFileURL(file).href, texts[j]!));
     }
   }
   for (const [uri, text] of overlays) if (ownedSource(uri, [project])) check(uri, text);
+  return candidates;
 }

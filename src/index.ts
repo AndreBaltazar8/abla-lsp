@@ -128,7 +128,7 @@ export class WorkspaceIndex {
 
   unresolvedReference(symbol: AblaSymbol): string | undefined {
     const component = this.#componentUris(symbol.uri);
-    const file = this.documents().find(d => component.has(d.uri) &&
+    const file = this.documents().find(d => d.authority === "compiler" && component.has(d.uri) &&
       d.occurrences.some(o => o.name === symbol.name && o.declarationId === undefined));
     if (!file) return undefined;
     const owner = symbol.containerId && this.symbolById(symbol.containerId)?.symbol;

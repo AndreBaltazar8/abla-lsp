@@ -358,6 +358,15 @@ export class CompilerClient {
       : { ...result, snapshot: normalizeCompilerSnapshot(result.snapshot) };
   }
 
+  /** A request-scoped worker has no state to flush. Do not queue shutdown
+   * behind the very request that timed out. */
+  terminate(): void {
+    this.#stopping = true;
+    this.#process?.kill("SIGKILL");
+    this.#process = undefined;
+    this.#failAll(new Error("compiler analysis service stopped"));
+  }
+
   async stop(): Promise<void> {
     const child = this.#process;
     if (child === undefined) return;

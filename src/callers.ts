@@ -1,0 +1,92 @@
+import { fileURLToPath } from "node:url";
+import type { CancellationToken, Location, TextEdit } from "vscode-languageserver/node";
+import type { CompilerClient } from "./compiler-client.js";
+import type { CompilerDocumentParams, CompilerWorkspaceSnapshot } from "./compiler-protocol.js";
+import { compilerUriKey, Utf8OffsetMap } from "./encoding.js";
+import type { AblaSymbol } from "./model.js";
+import { PositionMap } from "./positions.js";
+import { projectCandidates } from "./workspace.js";
+
+export interface CallerTarget { symbol: AblaSymbol; newName?: string }
+export interface Callers {
+  locations: Location[];
+  changes: Record<string, TextEdit[]>;
+  problem?: string;
+}
+
+// Only the last open side program is typed in the editor session. Check other
+// likely callers as separate entries without publishing overlays or revisions.
+export async function checkCallers(
+  targets: CallerTarget[], snapshot: CompilerWorkspaceSnapshot, roots: string[],
+  open: CompilerDocumentParams[], create: () => CompilerClient, token?: CancellationToken,
+): Promise<Callers> {
+  const result: Callers = { locations: [], changes: {} };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  const cancel = token?.onCancellationRequested(() => controller.abort());
+  const signal = controller.signal;
+  let worker: CompilerClient | undefined;
+  const terminate = () => worker?.terminate();
+  signal.addEventListener("abort", terminate);
+  let current = "";
+  try {
+    if (token?.isCancellationRequested) controller.abort();
+    const covered = new Map(snapshot.documents.filter(d => !d.syntaxOnly).map(d => [compilerUriKey(d.uri), d.text]));
+    const overlays = new Map(open.map(d => [d.uri, d.text]));
+    const candidates = new Map<string, string>();
+    for (const {symbol} of targets) {
+      for (const [uri, text] of await projectCandidates(symbol, roots, covered, overlays, signal)) candidates.set(uri, text);
+    }
+    if (!candidates.size) return result;
+    current = candidates.keys().next().value!;
+    if (candidates.size > 5) throw Error(`${candidates.size} possible callers outside the graph (limit 5)`);
+    signal.throwIfAborted();
+    worker = create();
+    await worker.start({workspaceRoots: roots, analysisMode: snapshot.analysisMode ?? "graph-v2",
+      clientName: "abla-lsp", clientVersion: "0.4.0"});
+    for (const document of open) await worker.open(document, signal);
+    for (const [uri, text] of candidates) {
+      current = uri;
+      const side = await worker.analyze({roots: [fileURLToPath(uri)]}, signal);
+      const file = side.documents.find(d => d.uri === uri);
+      if (!side.complete || !file || file.syntaxOnly || file.occurrencesAvailable === false || file.text !== text ||
+          file.diagnostics.some(d => d.severity !== "warning")) {
+        result.problem ??= `Cannot check ${uri}. The program is incomplete or invalid.`;
+        continue;
+      }
+      const positions = new PositionMap(text);
+      const edits: TextEdit[] = [];
+      for (const occurrence of file.occurrences) {
+        if (!occurrence.declarationId && targets.some(t => t.symbol.name === occurrence.name)) {
+          result.problem ??= `Cannot check ${uri}. Unresolved use of '${occurrence.name}'.`;
+        }
+        const target = targets.find(t => t.symbol.id === occurrence.declarationId);
+        if (!target) continue;
+        const range = positions.range(occurrence.range);
+        result.locations.push({uri, range});
+        if (target.newName) edits.push({range, newText: target.newName});
+      }
+      if (!edits.length) continue;
+      // Validate the same declaration and its uses as one change in this entry.
+      const changes = side.documents.flatMap(d => {
+        if (!d.occurrences.some(o => targets.some(t => t.symbol.id === o.declarationId))) return [];
+        const offsets = new Utf8OffsetMap(d.text);
+        return d.occurrences.flatMap(o => {
+          const newText = targets.find(t => t.symbol.id === o.declarationId)?.newName;
+          return newText ? [{uri: d.uri, start: offsets.byteOffset(o.range.start), end: offsets.byteOffset(o.range.end), newText}] : [];
+        });
+      });
+      const validated = await worker.validate({baseRevision: side.revision, edits: changes,
+        invariants: ["no-new-errors", "preserve-unedited-symbols"]}, signal);
+      if (!validated.valid) throw Error(validated.reason ?? "the compiler rejected this rename");
+      result.changes[uri] = edits;
+    }
+  } catch (error) {
+    result.problem = `Cannot check ${current || "project callers"}: ${signal.aborted ? "analysis cancelled or timed out" : String(error)}`;
+  } finally {
+    clearTimeout(timer);
+    cancel?.dispose();
+    terminate();
+  }
+  return result;
+}

@@ -774,11 +774,27 @@ test("owned callers outside the entry graph are named or included in references 
   await fs.writeFile(file, caller.replaceAll("total", "totals"));
   assert.equal((await rename()).error, undefined);
   await fs.writeFile(file, caller);
-  for (const response of [await rename(), await refs(), await server.request("textDocument/prepareRename", at),
-    await server.request("workspace/executeCommand", {command:"abla.renameSymbols", arguments:[{renames:[{uri,position,newName:"subtotal"}]}]})]) {
-    assert.match(response.error?.message ?? "", /client\.test\.ab/);
-  }
   const testUri = pathToFileURL(file).href;
+  const cancelled = rename();
+  const id = server.id;
+  setTimeout(() => server.notify("$/cancelRequest", {id}), 100);
+  assert.equal((await cancelled).error?.code, -32800);
+  const closed = await rename();
+  assert.equal(closed.error, undefined);
+  assert.equal((closed.result as {changes:Record<string, TextEdit[]>}).changes[testUri]?.length, 2);
+  assert.deepEqual(((await refs()).result as {uri:string}[]).map(r=>r.uri), [testUri, testUri]);
+  await fs.writeFile(file, "fun total(): int = 1\nfun main: int = total()\n");
+  assert.equal((await rename()).error, undefined);
+  await fs.writeFile(file, "fun main: int = total(\n");
+  assert.match((await rename()).error?.message ?? "", /client\.test\.ab/);
+  assert.equal((await refs()).error, undefined);
+  await server.wait(m => m.method === "window/showMessageRequest" && JSON.stringify(m.params).includes("client.test.ab"));
+  await fs.writeFile(file, caller);
+  const extra = Array.from({length:5}, (_,i) => path.join(f.root, "tests", i + ".ab"));
+  for (const other of extra) await fs.writeFile(other, caller);
+  assert.match((await rename()).error?.message ?? "", /6 possible callers/);
+  assert.equal((await refs()).error, undefined);
+  for (const other of extra) await fs.unlink(other);
   open(testUri, caller);
   const found = await refs();
   assert.equal(found.error, undefined);

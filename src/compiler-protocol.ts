@@ -3,6 +3,7 @@ import type { AblaDiagnostic, AblaImport, AblaOccurrence, AblaSymbol, OffsetRang
 export const compilerProtocolVersion = 1 as const;
 
 export interface CompilerDocumentSnapshot {
+  readonly syntaxOnly?: boolean;
   readonly uri: string;
   readonly version: number;
   readonly text: string;
