@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { WorkspaceIndex } from "../src/index.js";
 import { PositionMap } from "../src/positions.js";
-import { SyntaxAnalyzer } from "../src/source.js";
+import { codeAtCursor, SyntaxAnalyzer } from "../src/source.js";
 
 test("syntax analysis publishes top-level and member symbols", () => {
   const source = `import "abla/http"
@@ -451,4 +451,25 @@ test("a move never imports the built-in declarations document", () => {
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.ok(!JSON.stringify(result.edit).includes("builtins/declarations.ab"), JSON.stringify(result.edit));
+});
+
+test("raw provider text and a stray quote leave later declarations and completions available", () => {
+  for (const body of [
+    "$html {\n <p>Don't panic</p>\n}", '$html {\n <p>12" wide</p>\n}',
+    "$regex { it's }", "$html { <a href=\"https://example.test/\">https://example.test/</a> }",
+    ...["sql", "css", "js"].flatMap(name => ["'", '"'].map(q => "$" + name + " { a { " + q + " } }")),
+    '"""first\nsecond"""', "'x'", "'\\n'", "'\\x41'", "'\\u{41}'", "'\"'", "'",
+    'val a = "oops', "$sql { it's unfinished",
+  ]) {
+    const prefix = body + "\nfun main { pri";
+    assert.equal(codeAtCursor(prefix), true, body);
+    const parsed = new SyntaxAnalyzer().analyze("file:///demo.ab", 1, prefix + " }");
+    assert.ok(parsed.symbols.some(s => s.name === "main"), body);
+    assert.deepEqual(parsed.diagnostics.map(d => d.code), body.startsWith("val") ? ["E_UNTERMINATED_STRING"] : [], body);
+  }
+  assert.equal(codeAtCursor('"""first\nsecond'), false);
+  assert.equal(codeAtCursor('"${\n  pri'), true);
+  assert.equal(codeAtCursor('"${\n  "pri'), false);
+  assert.equal(codeAtCursor("$sql { it's unfinished"), true);
+  assert.equal(codeAtCursor("'gree"), true);
 });

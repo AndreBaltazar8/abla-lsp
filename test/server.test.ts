@@ -192,7 +192,7 @@ test("completion distinguishes comments and literal text from interpolated code"
     assert.equal(reply.error, undefined);
     return (reply.result as { label: string }[]).map(item => item.label);
   };
-  for (const tail of ['// gree', '/* gree', '"gree', "'gree", '"""gree', '"\\$gree', '"${foo("gree', '"${ // gree']) {
+  for (const tail of ['// gree', '/* gree', '"gree', '"""gree', '"\\$gree', '"${foo("gree', '"${ // gree']) {
     assert.deepEqual(await complete(tail), [], tail);
   }
   for (const tail of ['gree', '/* */ gree', '"${gree', '"$gree', '"${foo("x", gree']) {

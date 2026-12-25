@@ -34,6 +34,29 @@ const declarationKinds = new Map<string, AblaSymbolKind>([
 const identifierStart = /[A-Za-z_]/;
 const identifierPart = /[A-Za-z0-9_]/;
 
+// An apostrophe on its own (including one in prose) opens no literal.
+const characterLiteral = /'(?:[^\r\n'\\\x80-\uffff]|\\(?:[nrtb0\\'"]|x[\da-fA-F]{2}|u(?:[\da-fA-F]{4}|\{[\da-fA-F]+\})))'/y;
+const provider = /\$[A-Za-z_]\w*\s*\{/y;
+
+// A braced provider owns the text between its delimiters. Its quotes and
+// URLs are not Abla tokens. Don't guess a string context in a partial body.
+function opaqueEnd(text: string, start: number): number | undefined {
+  if (text[start] === "'") {
+    characterLiteral.lastIndex = start;
+    return characterLiteral.test(text) ? characterLiteral.lastIndex : undefined;
+  }
+  if (text[start] !== "$") return undefined;
+  provider.lastIndex = start;
+  if (!provider.test(text)) return undefined;
+  let depth = 1;
+  for (let i = provider.lastIndex; i < text.length; i++) {
+    if (text[i] === "\\") i++;
+    else if (text[i] === "{") depth++;
+    else if (text[i] === "}" && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
 // Treat a whole string as one token, including quotes inside its interpolations.
 // An unfinished literal at the cursor consumes the rest of the scanned prefix.
 function literalEnd(text: string, start: number): number | "code" | "text" {
@@ -44,10 +67,10 @@ function literalEnd(text: string, start: number): number | "code" | "text" {
     const end = close.at(-1);
     if (ch === end) {
       close.pop();
-    } else if (end === '"' || end === "'") {
+    } else if (end === '"') {
       if (ch === "\\") i++;
-      else if (end === '"' && ch === "$" && text[i] === "{") { i++; close.push("}"); }
-      else if (end === '"' && ch === "$" && identifierStart.test(text[i] ?? "")) {
+      else if (ch === "$" && text[i] === "{") { i++; close.push("}"); }
+      else if (ch === "$" && identifierStart.test(text[i] ?? "")) {
         while (identifierPart.test(text[i] ?? "")) i++;
         if (i === text.length) return "code";
       }
@@ -55,7 +78,11 @@ function literalEnd(text: string, start: number): number | "code" | "text" {
       const stop = text.indexOf('"""', i + 2);
       if (stop < 0) return "text";
       i = stop + 3;
-    } else if (ch === '"' || ch === "'") close.push(ch);
+    } else if (ch === '"') close.push(ch);
+    else if (ch === "'" || ch === "$") {
+      i = opaqueEnd(text, i - 1) ?? i;
+      if (i < 0) return "code";
+    }
     else if (ch === "{") close.push("}");
     else if (ch === "/" && text[i] === "/") {
       i = lineEnd(text, i);
@@ -81,10 +108,18 @@ export function codeAtCursor(prefix: string): boolean {
       const stop = prefix.indexOf("*/", i + 2);
       if (stop < 0) return false;
       i = stop + 2;
-    } else if (prefix[i] === '"' || prefix[i] === "'") {
+    } else if (prefix[i] === "'" || prefix[i] === "$") {
+      i = opaqueEnd(prefix, i) ?? i + 1;
+      if (i < 0) return true;
+    } else if (prefix[i] === '"') {
       const end = literalEnd(prefix, i);
-      if (typeof end !== "number") return end === "code";
-      i = end;
+      if (typeof end === "number") i = end;
+      else if (end === "code" || prefix.startsWith('"""', i)) return end === "code";
+      else {
+        const newline = lineEnd(prefix, i);
+        if (newline === prefix.length) return false;
+        i = newline + 1;
+      }
     } else i++;
   }
   return true;
@@ -131,10 +166,12 @@ function scan(text: string): ScanResult {
       offset += 2;
       continue;
     }
-    if (character === '"' || character === "'") {
+    const opaque = opaqueEnd(text, offset);
+    if (character === '"' || opaque !== undefined) {
       const begin = offset;
-      const end = literalEnd(text, begin);
-      offset = typeof end === "number" ? end : text.length;
+      const end = opaque === -1 ? lineEnd(text, begin) : opaque ?? literalEnd(text, begin);
+      offset = typeof end === "number" ? end :
+        text.startsWith('"""', begin) || end === "code" ? text.length : lineEnd(text, begin);
       tokens.push({
         kind: "string",
         text: text.slice(begin, offset),
