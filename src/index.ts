@@ -126,24 +126,23 @@ export class WorkspaceIndex {
     return result;
   }
 
+  unresolvedReference(symbol: AblaSymbol): string | undefined {
+    const component = this.#componentUris(symbol.uri);
+    const file = this.documents().find(d => component.has(d.uri) &&
+      d.occurrences.some(o => o.name === symbol.name && o.declarationId === undefined));
+    if (!file) return undefined;
+    const owner = symbol.containerId && this.symbolById(symbol.containerId)?.symbol;
+    const note = owner && owner.kind === "interface" ? " Renaming an interface method and its implementations together is unsupported." : "";
+    return `Cannot resolve every use of '${symbol.name}' in ${file.uri}.${note}`;
+  }
+
   prepareRename(uri: string, position: Position): ResolvedSymbol | undefined {
     if (this.incompleteReason() !== undefined) return undefined;
     const resolved = this.resolve(uri, position);
     if (resolved === undefined || resolved.analysis.writable === false || !this.#uniquelyResolvable(resolved.symbol)) {
       return undefined;
     }
-    const semanticComponent = this.#componentUris(resolved.symbol.uri);
-    if (
-      resolved.analysis.authority === "compiler" &&
-      this.documents().some((analysis) =>
-        semanticComponent.has(analysis.uri) &&
-        analysis.occurrences.some(
-          (occurrence) =>
-            occurrence.name === resolved.symbol.name &&
-            occurrence.declarationId === undefined,
-        ),
-      )
-    ) {
+    if (resolved.analysis.authority === "compiler" && this.unresolvedReference(resolved.symbol)) {
       return undefined;
     }
     return resolved;
@@ -540,7 +539,7 @@ export class WorkspaceIndex {
     for (const analysis of this.#documents.values()) graph.set(analysis.uri, new Set());
     for (const analysis of this.#documents.values()) {
       if (!analysis.uri.startsWith("file:")) continue;
-      const imports = /^\s*import\s+(?:contract\s+)?"([^"\r\n]+)"/gmu;
+      const imports = /^\s*(?:export\s+)?import\s+(?:contract\s+)?"([^"\r\n]+)"/gmu;
       for (const match of analysis.text.matchAll(imports)) {
         const requested = match[1];
         if (requested === undefined || requested.startsWith("abla/")) continue;

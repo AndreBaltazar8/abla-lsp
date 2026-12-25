@@ -377,6 +377,7 @@ export async function applyStagedRecipe(
   baseline: CompilerWorkspaceSnapshot,
   operations: readonly StagedRefactorOperation[],
   validator: CompilerRefactorValidator,
+  check?: (index: WorkspaceIndex, operation: RefactorOperation) => Promise<void>,
 ): Promise<EditResult> {
   if (operations.length === 0) {
     return { ok: false, reason: "a staged refactor recipe requires at least one operation" };
@@ -388,6 +389,7 @@ export async function applyStagedRecipe(
     const index = snapshotIndex(snapshot);
     const normalized = normalizeOperation(index, staged);
     if (!normalized.ok) return normalized;
+    await check?.(index, normalized.operation);
     const planned = new AdvancedRefactors(index).operation(normalized.operation);
     if (!planned.ok) return planned;
     const applied = applyWorkspaceEdit(texts, created, planned.edit);

@@ -748,3 +748,42 @@ test("real graph LSP top-level import completes jsonParse once and respects a lo
     assert.equal(visible[0]?.additionalTextEdits, undefined);
   }
 });
+
+test("owned callers outside the entry graph are named or included in references and rename", {
+  skip: real === undefined, timeout: 60000,
+}, async t => {
+  const f = await fixture();
+  const server = new Server();
+  t.after(async () => { await server.stop(); await fs.rm(f.root, { recursive: true }); });
+  const text = "fun <T> total(item: T): T = item\n";
+  const uri = pathToFileURL(path.join(f.root, "total.ab")).href;
+  await fs.writeFile(new URL(uri), text);
+  await fs.writeFile(f.file, 'export import "total.ab"\n');
+  await fs.mkdir(path.join(f.root, "tests"));
+  const file = path.join(f.root, "tests", "client.test.ab");
+  const caller = 'import "../main.ab"\nfun main: int = total(1) + total(2)\n';
+  await server.start(f.root, { path: real! });
+  const open = (uri: string, text: string) => server.notify("textDocument/didOpen", {
+    textDocument: { uri, text, languageId: "abla", version: 1 },
+  });
+  open(uri, text);
+  const position = {line: 0, character: 9};
+  const at = { textDocument: {uri}, position };
+  const refs = () => server.request("textDocument/references", {...at, context: {includeDeclaration: false}});
+  const rename = () => server.request("textDocument/rename", {...at, newName: "subtotal"});
+  await fs.writeFile(file, caller.replaceAll("total", "totals"));
+  assert.equal((await rename()).error, undefined);
+  await fs.writeFile(file, caller);
+  for (const response of [await rename(), await refs(), await server.request("textDocument/prepareRename", at),
+    await server.request("workspace/executeCommand", {command:"abla.renameSymbols", arguments:[{renames:[{uri,position,newName:"subtotal"}]}]})]) {
+    assert.match(response.error?.message ?? "", /client\.test\.ab/);
+  }
+  const testUri = pathToFileURL(file).href;
+  open(testUri, caller);
+  const found = await refs();
+  assert.equal(found.error, undefined);
+  assert.deepEqual((found.result as {uri:string}[]).map(r=>r.uri), [testUri, testUri]);
+  const edit = await rename();
+  assert.equal(edit.error, undefined);
+  assert.equal((edit.result as {changes:Record<string, TextEdit[]>}).changes[testUri]?.length, 2);
+});

@@ -41,6 +41,7 @@ import {
   type TextEdit,
   type ReferenceParams,
   type RenameParams,
+  type Position,
   type TextDocumentPositionParams,
   type CancellationToken,
   type WorkspaceEdit,
@@ -109,7 +110,7 @@ import {
   applyStagedRecipe,
   type StagedRefactorOperation,
 } from "./staged-refactors.js";
-import { indexWorkspace } from "./workspace.js";
+import { checkProjectCoverage, indexWorkspace } from "./workspace.js";
 
 const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
@@ -997,28 +998,76 @@ connection.onTypeDefinition(async (params: TextDocumentPositionParams): Promise<
   return target === undefined ? [] : [target];
 });
 
+async function verifyCoverage(symbol: AblaSymbol | undefined): Promise<void> {
+  const workspace = compilerWorkspace;
+  if (!workspace?.graph || symbol === undefined || !compilerSnapshot) return;
+  const generation = workspace.generation;
+  const revision = compilerRevision;
+  try {
+    await checkProjectCoverage(symbol, workspaceRoots,
+      new Map(compilerSnapshot.documents.map(d => [compilerUriKey(d.uri), d.text])),
+      new Map(documents.all().map(d => [d.uri, d.getText()])));
+  } catch (error) {
+    throw new ResponseError(ErrorCodes.InvalidRequest, String(error));
+  }
+  if (workspace !== compilerWorkspace || workspace.generation !== generation || compilerRevision !== revision) {
+    throw new ResponseError(LSPErrorCodes.ContentModified, "project changed while checking references");
+  }
+}
+
+async function verifyRename(source: WorkspaceIndex, uri: string, position: Position): Promise<void> {
+  const resolved = source.resolve(uri, position);
+  if (!resolved) return;
+  await verifyCoverage(resolved.symbol);
+  if (resolved.analysis.authority === "compiler") {
+    const reason = source.unresolvedReference(resolved.symbol);
+    if (reason) throw new ResponseError(ErrorCodes.InvalidRequest, reason);
+  }
+}
+
+async function checkRename(source: WorkspaceIndex, operation: RefactorOperation): Promise<void> {
+  const requests = operation.kind === "rename" ? [operation.request] : operation.kind === "bulkRename" ? operation.requests : [];
+  for (const {uri, position} of requests) await verifyRename(source, uri, position);
+}
+
 connection.onReferences(async (params: ReferenceParams, token): Promise<Location[]> => {
   const query = await compilerPosition("query/references", params, token);
   if (query !== undefined) {
     let declaration: AblaSymbol | null = null;
-    if (!params.context.includeDeclaration) {
+    // A reference response includes the declaration. Prefer that same
+    // snapshot over a second request which may switch project revisions.
+    for (const reference of query.value as readonly CompilerLocation[]) {
+      const file = query.snapshot?.documents.find(d => d.uri === reference.uri);
+      declaration = file?.symbols.find(s => s.selectionRange.start === reference.range.start &&
+        s.selectionRange.end === reference.range.end) ?? null;
+      if (declaration) break;
+    }
+    if (!declaration && (!params.context.includeDeclaration || (query.value as readonly CompilerLocation[]).length)) {
       const target = await compilerPosition("query/definition", params, token);
       if (target !== undefined && target.revision !== query.revision) throw new ResponseError(LSPErrorCodes.ContentModified, "references changed during the query");
       declaration = (target?.value as AblaSymbol | null | undefined) ?? null;
     }
-    const locations: Location[] = [];
-    for (const reference of query.value as readonly CompilerLocation[]) {
-      if (declaration !== null && compilerUriKey(reference.uri) === compilerUriKey(declaration.uri) &&
-          reference.range.start === declaration.selectionRange.start && reference.range.end === declaration.selectionRange.end) continue;
-      const source = query.snapshot?.documents.find((document) => compilerUriKey(document.uri) === compilerUriKey(reference.uri));
-      if (source !== undefined) locations.push(Location.create(source.uri, new PositionMap(source.text).range(reference.range)));
+    await verifyCoverage(declaration ?? undefined);
+    // A positional query covers just the entry's graph. The full occurrence
+    // table below also includes open side programs, keyed by declaration id.
+    const extra = declaration && query.snapshot?.documents.some(d => d.uri !== declaration.uri &&
+      documents.get(d.uri) && d.text.includes(declaration.name));
+    if (!extra) {
+      const locations: Location[] = [];
+      for (const reference of query.value as readonly CompilerLocation[]) {
+        if (!params.context.includeDeclaration && declaration !== null && compilerUriKey(reference.uri) === compilerUriKey(declaration.uri) &&
+            reference.range.start === declaration.selectionRange.start && reference.range.end === declaration.selectionRange.end) continue;
+        const source = query.snapshot?.documents.find((document) => compilerUriKey(document.uri) === compilerUriKey(reference.uri));
+        if (source !== undefined) locations.push(Location.create(source.uri, new PositionMap(source.text).range(reference.range)));
+      }
+      return locations;
     }
-    return locations;
   }
   if (!(await ensureCompilerFacts(params.textDocument.uri))) return [];
   const navigation = navigationIndex(params.textDocument.uri);
   const resolved = navigation.resolve(params.textDocument.uri, params.position);
   if (resolved === undefined) return [];
+  await verifyCoverage(resolved.symbol);
   const result: Location[] = [];
   for (const [uri, occurrences] of navigation.references(resolved)) {
     const analysis = index.document(uri);
@@ -2028,6 +2077,7 @@ connection.languages.callHierarchy.onOutgoingCalls(async (params) => {
 
 connection.onPrepareRename(async (params: TextDocumentPositionParams): Promise<Range | null> => {
   await ensureCompilerFacts(params.textDocument.uri, true);
+  await verifyRename(index, params.textDocument.uri, params.position);
   if (index.prepareRename(params.textDocument.uri, params.position) === undefined) return null;
   // The range belongs to the requesting document, even for an imported declaration.
   const analysis = index.document(params.textDocument.uri);
@@ -2039,6 +2089,7 @@ connection.onPrepareRename(async (params: TextDocumentPositionParams): Promise<R
 
 connection.onRenameRequest(async (params: RenameParams): Promise<WorkspaceEdit> => {
   await ensureCompilerFacts(params.textDocument.uri, true);
+  await verifyRename(index, params.textDocument.uri, params.position);
   const result = index.rename({
     uri: params.textDocument.uri,
     position: params.position,
@@ -2075,6 +2126,7 @@ async function executeRefactorCommand(params: { readonly command: string; readon
       | { readonly renames?: readonly RenameRequest[]; readonly apply?: boolean }
       | undefined;
     apply = argument?.apply === true;
+    await checkRename(index, {kind:"bulkRename", requests: argument?.renames ?? []});
     result = index.bulkRename(argument?.renames ?? []);
   } else if ([
     "abla.moveDeclarations",
@@ -2252,6 +2304,7 @@ async function executeRefactorCommand(params: { readonly command: string; readon
       | { readonly operations?: readonly RefactorOperation[]; readonly apply?: boolean }
       | undefined;
     apply = argument?.apply === true;
+    for (const op of argument?.operations ?? []) await checkRename(index, op);
     result = advancedRefactors.recipe(argument?.operations ?? []);
   } else if (params.command === "abla.applyStagedRefactorRecipe") {
     const argument = params.arguments?.[0] as
@@ -2265,6 +2318,7 @@ async function executeRefactorCommand(params: { readonly command: string; readon
         compilerSnapshot,
         argument?.operations ?? [],
         compiler,
+        checkRename,
       );
     }
   } else return null;
