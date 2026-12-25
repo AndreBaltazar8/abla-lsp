@@ -25,6 +25,7 @@ export interface AblaSymbol {
   readonly selectionRange: OffsetRange;
   readonly detail: string;
   readonly topLevel: boolean;
+  readonly private?: boolean;
   readonly containerId?: string;
   /** What the comment above the declaration says of it (graph-v1 and graph-v2 compilers): shown with the declaration on hover. */
   readonly documentation?: string;
@@ -80,6 +81,7 @@ export interface AblaImport {
   readonly source: string;
   readonly uri: string;
   readonly alias: string;
+  readonly exported?: boolean;
 }
 
 export interface DocumentAnalysis {

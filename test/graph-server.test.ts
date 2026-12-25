@@ -1024,3 +1024,33 @@ test("named argument order and loop variable completion during incremental typin
     }
   }
 });
+
+test("completion respects resolved exports, privacy and written receiver bounds", {
+  skip: real === undefined, timeout:60000,
+}, async t => {
+  const f = await fixture();
+  const server = new Server();
+  t.after(async()=>{ await server.stop(); await fs.rm(f.root,{recursive:true}); });
+  await fs.writeFile(path.join(f.root,"api.ab"), 'export import "index.ab"\nimport "internal.ab"\nprivate fun discount(): int = 0\n');
+  await fs.writeFile(path.join(f.root,"internal.ab"), "fun secret(): int = 0\n");
+  await fs.writeFile(path.join(f.root,"index.ab"), 'export import "types.ab"\n');
+  await fs.writeFile(path.join(f.root,"types.ab"),
+    "interface Ticket { fun cents(): int }\nclass Single(val cost: int): Ticket { fun cents(): int = this.cost }\nprivate fun rebate(): int = 0\n");
+  const text = 'import "api.ab"\nfun <T: Ticket> read(x: T): int = x.cents()\n' +
+    'fun <U: Ticket> total(xs: array<U>): int {\n    var sum = 0\n    for (item in xs) sum += item.cents()\n    return sum\n}\n' +
+    'fun main: int = read(Single(42))\n';
+  await fs.writeFile(f.file,text);
+  await server.start(f.root,{path:real!});
+  server.notify("textDocument/didOpen",{textDocument:{uri:f.uri,version:1,languageId:"abla",text}});
+  const complete = async (marker:string, offset:number) => {
+    const reply = await server.request("textDocument/completion",{textDocument:{uri:f.uri},
+      position:new PositionMap(text).position(text.indexOf(marker)+offset)});
+    assert.equal(reply.error,undefined);
+    return reply.result as CompletionItem[];
+  };
+  const labels = (await complete("Single",0)).map(i=>i.label);
+  assert.ok(labels.includes("Single"));
+  for (const hidden of ["discount","secret","rebate"]) assert.ok(!labels.includes(hidden),hidden);
+  assert.deepEqual((await complete("Single",3)).filter(i=>i.label==="Single").map(i=>i.additionalTextEdits),[undefined]);
+  for (const receiver of ["x.","item."]) assert.deepEqual((await complete(receiver,receiver.length)).map(i=>i.label),["cents"]);
+});

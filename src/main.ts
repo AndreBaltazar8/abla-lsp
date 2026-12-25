@@ -255,6 +255,32 @@ function receiverBefore(analysis: DocumentAnalysis, dotAt: number): { readonly n
   return { name: analysis.text.slice(begin, dot), ...(occurrence?.type === undefined ? {} : { type: occurrence.type }) };
 }
 
+function publicSymbol(symbol: AblaSymbol): boolean {
+  return !symbol.private && !/^\s*private\b/u.test(symbol.signature ?? "");
+}
+
+// Follow the compiler's resolved edges, including package entry points. Only
+// explicitly exported, unaliased edges can contribute names at the next level.
+function importedSymbols(source: DocumentAnalysis, alias = ""): AblaSymbol[] {
+  const result: AblaSymbol[] = [];
+  const seen = new Set([source.uri]);
+  const pending = [source];
+  for (const document of pending) {
+    const edges = document.imports ?? [...document.text.matchAll(sourceImports)].map(match => ({
+      source: match[1]!, alias: match[2] ?? "", exported: match[0].trimStart().startsWith("export "),
+    }));
+    for (const edge of edges) {
+      if (document === source ? edge.alias !== alias : !edge.exported || edge.alias !== "") continue;
+      const imported = importedDocument(document, edge.source);
+      if (!imported || seen.has(imported.uri)) continue;
+      seen.add(imported.uri);
+      pending.push(imported);
+      for (const symbol of imported.symbols) if (symbol.topLevel && publicSymbol(symbol)) result.push(symbol);
+    }
+  }
+  return result;
+}
+
 function completionSymbols(
   analysis: DocumentAnalysis,
   offset: number,
@@ -270,7 +296,7 @@ function completionSymbols(
     const receiverName = analysis.text.slice(receiverBegin, identifierBegin - 1);
     for (const match of analysis.text.matchAll(sourceImports)) {
       if (match[2] === receiverName && match[1] !== undefined) {
-        return importedDocument(analysis, match[1])?.symbols.filter((symbol) => symbol.topLevel) ?? [];
+        return importedSymbols(analysis, receiverName);
       }
     }
     const receiver = analysis.occurrences.find(
@@ -279,7 +305,7 @@ function completionSymbols(
         occurrence.range.end === identifierBegin - 1,
     );
     const typeNames: readonly string[] =
-      (receiver?.type ?? receiverType)?.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
+      (receiverType ?? receiver?.type)?.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
     const cases = enumCaseSymbols(index.symbols(), receiverName);
     if (cases.length > 0) return cases;
     const owners = index.symbols().filter(
@@ -288,7 +314,7 @@ function completionSymbols(
         typeNames.includes(symbol.name),
     );
     if (owners.length === 1 && owners[0] !== undefined) {
-      return index.symbols().filter((symbol) => symbol.containerId === owners[0]?.id);
+      return index.symbols().filter((symbol) => symbol.containerId === owners[0]?.id && (symbol.uri === analysis.uri || publicSymbol(symbol)));
     }
     return [];
   }
@@ -308,17 +334,11 @@ function completionSymbols(
     }
   }
   if (analysis.uri.startsWith("file:")) {
-    for (const match of analysis.text.matchAll(sourceImports)) {
-      const requested = match[1];
-      if (requested === undefined || match[2] !== undefined) continue;
-      for (const symbol of importedDocument(analysis, requested)?.symbols ?? []) {
-        if (symbol.topLevel) add(symbol);
-      }
-    }
+    for (const symbol of importedSymbols(analysis)) add(symbol);
   }
   if (analysis.authority === "syntax") {
     for (const symbol of index.symbols()) {
-      if (symbol.topLevel &&
+      if (symbol.topLevel && publicSymbol(symbol) &&
         index.symbols().filter((candidate) =>
           candidate.topLevel && candidate.name === symbol.name,
         ).length === 1) add(symbol);
