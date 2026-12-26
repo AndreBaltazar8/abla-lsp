@@ -426,6 +426,13 @@ function cancelClear(uri: string): void {
   provisionalClears.delete(uri);
 }
 
+function clearPending(uri: string): void {
+  if (!provisionalClears.has(uri)) return;
+  cancelClear(uri);
+  const document = documents.get(uri);
+  if (document) publishDiagnostics(index.upsert(uri, document.version, document.getText()));
+}
+
 function republish(uri: string): void {
   const analysis = index.document(uri);
   if (analysis?.authority === "compiler" && documents.get(uri)?.version === analysis.version) {
@@ -650,6 +657,9 @@ async function startCompiler(): Promise<void> {
     const workspace = new CompilerWorkspace(candidate, {
       roots: workspaceRoots, capabilities: initialized.capabilities,
       accept: acceptCompilerSnapshot,
+      failed: () => {
+        if (compiler === candidate) for (const uri of provisionalClears.keys()) clearPending(uri);
+      },
       log: (message) => connection.console.warn(`compiler analysis failed: ${message}`),
       ...(compilerConfiguration.entryPoints?.[0] === undefined ? {} : { entry: compilerConfiguration.entryPoints[0] }),
     });
@@ -937,8 +947,12 @@ async function validateCompilerEdit(edit: WorkspaceEdit): Promise<void> {
 
 function updateCompilerDocument(method: "open" | "change", document: TextDocument): void {
   if (compilerWorkspace === undefined) return;
-  void compilerWorkspace.update(method, { uri: document.uri, version: document.version, text: document.getText() })
-    .catch((error: unknown) => connection.console.warn(`compiler overlay update failed: ${String(error)}`));
+  const workspace = compilerWorkspace;
+  const {uri, version} = document;
+  void workspace.update(method, { uri, version, text: document.getText() }).catch((error: unknown) => {
+    if (compilerWorkspace === workspace && documents.get(uri)?.version === version) clearPending(uri);
+    connection.console.warn(`compiler overlay update failed: ${String(error)}`);
+  });
 }
 
 documents.onDidSave(async ({ document }) => {
@@ -996,9 +1010,8 @@ documents.onDidChangeContent((event) => {
       (previous?.authority === "compiler" && previous.diagnostics.length > 0))) {
     cancelClear(uri);
     provisionalClears.set(uri, setTimeout(() => {
-      provisionalClears.delete(uri);
-      if (documents.get(uri)?.version === version && index.document(uri) === syntax) publishDiagnostics(syntax);
-    }, 500));
+      if (documents.get(uri)?.version === version) clearPending(uri);
+    }, 5_000));
   } else publishDiagnostics(syntax);
   updateCompilerDocument("change", event.document);
 });

@@ -69,6 +69,7 @@ export class CompilerWorkspace {
   readonly #roots: readonly string[];
   readonly #accept: (snapshot: CompilerWorkspaceSnapshot) => void;
   readonly #log: (message: string) => void;
+  readonly #failed?: () => void;
   #snapshot: CompilerWorkspaceSnapshot | undefined;
   #scope: string | undefined;
   /** A configured project entry (a file) analyzes that entry whatever file is asked about. */
@@ -91,10 +92,13 @@ export class CompilerWorkspace {
     readonly roots: readonly string[]; readonly capabilities: readonly string[];
     readonly accept: (snapshot: CompilerWorkspaceSnapshot) => void;
     readonly log?: (message: string) => void;
+    /** A terminal failure of the scheduled refresh, including cancellation without a replacement. */
+    readonly failed?: () => void;
     readonly entry?: string;
     /** How long an answer that defers work waits, without edits, for the analyze that does it (ms). */
     readonly deferredDelay?: number;
   }) {
+    if (options.failed) this.#failed = options.failed;
     this.#entry = options.entry;
     this.#deferredDelay = options.deferredDelay;
     this.#client = client; this.#roots = options.roots; this.#accept = options.accept;
@@ -181,8 +185,13 @@ export class CompilerWorkspace {
     if (this.#timer !== undefined) clearTimeout(this.#timer);
     this.#timer = setTimeout(() => {
       this.#timer = undefined; this.#dirty = false;
+      const epoch = this.#epoch;
       this.#background = this.ensure(this.#latestUri, false)
-        .catch((error: unknown) => { if (!(error instanceof SupersededAnalysis) && !this.#disposed) this.#log(String(error)); })
+        .catch((error: unknown) => {
+          if (this.#disposed) return;
+          if (!(error instanceof SupersededAnalysis)) this.#log(String(error));
+          if (!this.#dirty && this.#epoch === epoch) this.#failed?.();
+        })
         .finally(() => { this.#background = undefined; if (this.#dirty && !this.#disposed) this.schedule(0); });
     }, delay);
   }

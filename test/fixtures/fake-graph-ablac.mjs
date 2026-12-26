@@ -29,6 +29,21 @@ createInterface({input:process.stdin}).on('line',line=>{
  const docs=[...documents.values()].map(document);
  const pending=docs.flatMap(d=>{const at=d.text.indexOf('#');return at<0?[]:[{code:'E_ANALYSIS_CT_REQUIRED',uri:d.uri,range:{start:bytes(d.text,at),end:bytes(d.text,at+3)},message:'compile-time evaluation was not performed'}];});
  if(method==='analyze') {
+  if (mode === 'diagnostic-delay' && docs.length) {
+    const doc = docs[0];
+    const fail = doc.text.split('\n').at(-1);
+    if (fail === '// die') process.exit(1);
+    if (fail === '// stall') return;
+    if (fail === '// cancel') return error(id, 'cancelled', 'no replacement');
+    if (fail === '// fail') return error(id, 'internal_error', 'analysis failed');
+    if (fail !== '// fixed') doc.diagnostics.push({code:'E_SEMANTIC',message:'version '+doc.version,range:{start:0,end:1}});
+    const result = {revision:String(revision), documents:docs, analysisMode:'graph-v1', complete:true};
+    if (fail === '// slow') {
+      process.stderr.write('delaying version ' + doc.version + '\n');
+      return setTimeout(() => write(id,result), 1000);
+    }
+    return write(id,result);
+  }
   const fields=graph?params.fields:undefined;
   const values=fields===undefined?docs:docs.map(d=>Object.fromEntries(Object.entries(d).filter(([k])=>['uri','version','text',...fields].includes(k))));
   const current=new Map(values.map(d=>[d.uri,JSON.stringify(d)]));
