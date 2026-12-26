@@ -153,7 +153,9 @@ ABLA_COMPILER=/path/to/ablac node dist/src/main.js --stdio
 
 `npm run validate` builds and tests the protocol server, creates a dry-run npm
 package, builds the bundled VS Code client, and produces a VSIX under
-`editors/vscode/`. The VSIX contains the server; only `ablac` is external.
+`editors/vscode/`. The VSIX contains the server. Install `ablac` separately.
+[Offline installation](editors/vscode/README.md) requires both the grammar
+and language server VSIX files.
 
 An editor may take the initialization options from a project's own settings, so the server treats them as the project's
 choice: a `compiler.path` there must lie outside every workspace folder (after links are resolved), and `compiler.arguments`

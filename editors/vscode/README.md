@@ -5,6 +5,11 @@ its compiler executable path in the Abla settings. An external language-server e
 selected for development. Syntax highlighting is supplied by the
 `andrebaltazar8.abla-tmlanguage` extension.
 
+For an offline installation, bring **both VSIX files**. Use **Extensions: Install
+from VSIX...** to install `andrebaltazar8.abla-tmlanguage` first, then
+`andrebaltazar8.abla-language-server`. The language server extension cannot
+activate without the grammar, even if the editor reports a successful installation.
+
 Use multiple cursors with **Abla: Rename Symbols at All Cursors** for an atomic
 bulk rename. Place cursors on one or more top-level declarations and run
 **Abla: Move Selected Declarations to File** for a preview-validated move to
