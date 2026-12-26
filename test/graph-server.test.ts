@@ -745,6 +745,29 @@ test("a syntax pass does not clear an unchanged error or offer a stale spelling 
     "provisional empty diagnostics hid an unchanged error");
 });
 
+test("definition on an import opens the compiler's resolved module only", {
+  skip: real === undefined, timeout: 30000,
+}, async t => {
+  const f = await fixture();
+  const server = new Server();
+  t.after(async () => { await server.stop().catch(() => undefined); await fs.rm(f.root, { recursive: true }); });
+  const local = path.join(f.root, "greeting.ab");
+  await fs.writeFile(local, 'fun greeting(): string = "hello"\n');
+  await server.start(f.root, { path: real! });
+  const text = 'import "abla/io"\nimport "./greeting.ab"\nfun main { println("abla/io") }\n';
+  const textDocument = { uri: f.uri };
+  server.notify("textDocument/didOpen", {textDocument: {...textDocument, languageId: "abla", version: 1, text}});
+  const definition = async (line: number, character: number) => {
+    const reply = await server.request("textDocument/definition", {textDocument, position: {line, character}});
+    assert.equal(reply.error, undefined);
+    return (reply.result as {uri: string}[]).map(item => item.uri);
+  };
+  assert.match((await definition(0, 9))[0] ?? "", /\/abla\/io\/entry\.ab$/);
+  assert.deepEqual(await definition(1, 13), [pathToFileURL(local).href]);
+  assert.deepEqual(await definition(2, 22), []);
+  assert.deepEqual(await definition(0, 2), []);
+});
+
 test("quoted imports complete the current path segment, including in an incomplete graph", {
   skip: real === undefined, timeout: 30000,
 }, async t => {

@@ -1074,7 +1074,24 @@ async function definitionLocations(params: TextDocumentPositionParams, token?: C
   const query = await compilerPosition("query/definition", params, token);
   if (query !== undefined) {
     const target = query.value as AblaSymbol | null;
-    const result = target === null ? undefined : queryLocation(target, query.snapshot, query.sources);
+    if (target === null) {
+      // Import strings have no declaration symbol. Only navigate edges the compiler
+      // resolved in this snapshot, including package pins and stdlib facades.
+      const doc = query.snapshot?.documents.find(d => compilerUriKey(d.uri) === compilerUriKey(params.textDocument.uri));
+      if (!doc?.imports?.length) return [];
+      const offset = new PositionMap(doc.text).offset(params.position);
+      for (const match of doc.text.matchAll(sourceImports)) {
+        const name = match[1]!;
+        const start = match.index + match[0].indexOf('"') + 1;
+        if (offset < start || offset >= start + name.length) continue;
+        const edge = doc.imports.find(i => i.source === name);
+        if (!edge || !codeAtCursor(doc.text.slice(0, start - 1))) return [];
+        const top = {line: 0, character: 0};
+        return [{uri: edge.uri, range: {start: top, end: top}}];
+      }
+      return [];
+    }
+    const result = queryLocation(target, query.snapshot, query.sources);
     return result === undefined ? [] : [result];
   }
   if (!(await ensureCompilerFacts(params.textDocument.uri))) return [];
