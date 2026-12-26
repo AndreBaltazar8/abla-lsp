@@ -1121,3 +1121,30 @@ for (const mode of ["graph", "graph2"]) test("manifest issues use byte offsets a
   assert.equal(requests.some(r => r.method === "analyze" && r.params.since !== undefined), mode === "graph2");
   assert.ok(!requests.some(r => r.method.startsWith("document/") && r.params.uri === uri));
 });
+
+test("package alias completion follows resolved provider edges and exports", {
+  skip: real === undefined, timeout: 60000,
+}, async t => {
+  const f = await fixture();
+  const server = new Server();
+  t.after(async () => { await server.stop(); await fs.rm(f.root, { recursive: true }); });
+  const rev = "1".repeat(40);
+  const digest = "2".repeat(40);
+  const dir = path.join(f.root, "vendor/meter");
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(f.root, "abla.lock"),
+    `version = 2\n[[package]]\nname = "meter"\nprovider = "git"\nidentity = "git:/nowhere"\nsource = "/nowhere"\nselector-kind = "branch"\nselector = "main"\nrevision = "${rev}"\ndigest = "${digest}"\nentry = "api.ab"\n`);
+  await fs.writeFile(path.join(dir, ".abla-revision"), rev);
+  await fs.writeFile(path.join(dir, ".abla-digest"), digest);
+  await fs.writeFile(path.join(dir, "api.ab"), 'export import "ops.ab"\nimport "hidden.ab"\n');
+  await fs.writeFile(path.join(dir, "ops.ab"), 'class Step(val n: int)\nfun ticks(): int = 1\nprivate fun internal(): int = 0\n');
+  await fs.writeFile(path.join(dir, "hidden.ab"), 'fun unseen(): int = 0\n');
+  const text = 'import gitImportSource("meter", "/nowhere", "branch", "main") as m\nfun main: int = m.ticks()\n';
+  await fs.writeFile(f.file, text);
+  await server.start(f.root, { path: real! });
+  server.notify("textDocument/didOpen", { textDocument: { uri: f.uri, version: 1, languageId: "abla", text } });
+  const reply = await server.request("textDocument/completion", { textDocument: { uri: f.uri },
+    position: new PositionMap(text).position(text.indexOf("m.ticks") + 2) });
+  assert.equal(reply.error, undefined);
+  assert.deepEqual((reply.result as CompletionItem[]).map(item => item.label).sort(), ["Step", "ticks"]);
+});

@@ -294,11 +294,11 @@ function completionSymbols(
       /[A-Za-z0-9_]/u.test(analysis.text[receiverBegin - 1] ?? "")
     ) receiverBegin -= 1;
     const receiverName = analysis.text.slice(receiverBegin, identifierBegin - 1);
-    for (const match of analysis.text.matchAll(sourceImports)) {
-      if (match[2] === receiverName && match[1] !== undefined) {
-        return importedSymbols(analysis, receiverName);
-      }
-    }
+    // A provider import has no quoted module path. Prefer the actual graph
+    // edge, leaving the source scan for older, syntax-only snapshots.
+    const alias = analysis.imports?.some(edge => edge.alias === receiverName)
+      ?? [...analysis.text.matchAll(sourceImports)].some(match => match[2] === receiverName);
+    if (receiverName && alias && !receiverType) return importedSymbols(analysis, receiverName);
     const receiver = analysis.occurrences.find(
       (occurrence) =>
         occurrence.range.start === receiverBegin &&
