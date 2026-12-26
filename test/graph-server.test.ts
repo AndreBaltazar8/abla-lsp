@@ -912,7 +912,7 @@ test("prepare checks the candidate count without creating a compiler", async t =
     () => { launches++; throw Error("unexpected worker"); }, undefined, true);
   assert.equal((await check()).problem, undefined);
   for (let i=0; i<5; i++) await fs.writeFile(path.join(f.root, i+".ab"), f.text);
-  assert.match((await check()).problem ?? "", /6 possible callers/);
+  assert.match((await check()).problem ?? "", /6 possible callers.*5-file limit/);
   assert.equal(launches, 0);
 });
 
