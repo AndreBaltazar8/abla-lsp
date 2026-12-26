@@ -586,7 +586,7 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
         },
       },
     },
-    serverInfo: { name: "abla-lsp", version: "0.5.0" },
+    serverInfo: { name: "abla-lsp", version: "0.5.1" },
   };
 });
 
@@ -632,7 +632,7 @@ async function startCompiler(): Promise<void> {
   };
   let candidate = createClient();
   try {
-    const initialize = { workspaceRoots, ownershipOnSave: true, clientName: "abla-lsp", clientVersion: "0.5.0", unusedImports: compilerConfiguration.unusedImports, unusedLocals: compilerConfiguration.unusedLocals, unusedParameters: compilerConfiguration.unusedParameters, unusedDeclarations: compilerConfiguration.unusedDeclarations, jsonConstruction: compilerConfiguration.jsonConstruction, regexConstruction: compilerConfiguration.regexConstruction, ...(compilerConfiguration.entryPoints === undefined ? {} : { entryPoints: compilerConfiguration.entryPoints }) };
+    const initialize = { workspaceRoots, ownershipOnSave: true, clientName: "abla-lsp", clientVersion: "0.5.1", unusedImports: compilerConfiguration.unusedImports, unusedLocals: compilerConfiguration.unusedLocals, unusedParameters: compilerConfiguration.unusedParameters, unusedDeclarations: compilerConfiguration.unusedDeclarations, jsonConstruction: compilerConfiguration.jsonConstruction, regexConstruction: compilerConfiguration.regexConstruction, ...(compilerConfiguration.entryPoints === undefined ? {} : { entryPoints: compilerConfiguration.entryPoints }) };
     let initialized;
     // The newest analysis mode the compiler has: graph-v2 (stable declaration ids, analyze with since), else graph-v1. The compiler's
     // non-graph analysis (schema 1) is gone from current compilers (#832), so a compiler that refuses graph-v1 is not usable.
