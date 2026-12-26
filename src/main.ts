@@ -84,9 +84,9 @@ import {
   namedArgumentIndex,
   type CallContext,
 } from "./editor-features.js";
-import type { AblaDiagnostic, AblaSymbol, DocumentAnalysis } from "./model.js";
+import type { AblaDiagnostic, AblaFix, AblaSymbol, DocumentAnalysis } from "./model.js";
 import { implementationsOf, subtypesOf, supertypeIds } from "./hierarchy.js";
-import { diagnosticData, diagnosticMessage } from "./diagnostics.js";
+import { diagnosticData, diagnosticMessage, unknownName, editorDiagnostic, localRepairs } from "./diagnostics.js";
 import { WorkspaceIndex, type EditResult, type RenameRequest, type ResolvedSymbol } from "./index.js";
 import { PositionMap } from "./positions.js";
 import {
@@ -447,6 +447,7 @@ function publishDiagnostics(analysis: DocumentAnalysis, pending: readonly Compil
     uri: analysis.uri,
     version: analysis.version,
     diagnostics: [...analysis.diagnostics.concat(ownership.get(analysis.uri) ?? []).map((diagnostic) => {
+      diagnostic = editorDiagnostic(diagnostic, analysis.text);
       const related = relatedLocations(diagnostic, analysis, positions);
       return {
         severity: diagnostic.severity === "warning" ? DiagnosticSeverity.Warning : DiagnosticSeverity.Error,
@@ -1894,6 +1895,27 @@ async function missingImportsEdit(analysis: DocumentAnalysis): Promise<Workspace
   }
 }
 
+async function editorRepairs(analysis: DocumentAnalysis, d: AblaDiagnostic): Promise<readonly AblaFix[]> {
+  const {text, uri} = analysis;
+  if (documents.get(uri)?.getText() !== text || (workspaceRoots.length && !ownedSource(uri, workspaceRoots))) return [];
+  const local = localRepairs(d, text, uri);
+  if (local.length) return local;
+  const name = unknownName(d, text);
+  const active = compiler;
+  const revision = compilerRevision;
+  if (!active || !revision) return [];
+  if (name) {
+    const matches = (await active.importable(uri, revision, name).catch(() => [])).filter(c => c.name === name);
+    const item = matches[0];
+    if (compiler !== active || revision !== compilerRevision || documents.get(uri)?.getText() !== text ||
+        matches.length !== 1 || !item?.import) return [];
+    const {offset, newText} = item.import;
+    if (!newText || offset >= d.range.start) return [];
+    return [{title:"Add " + newText.trim(), kind:"import", edits:[{range:{start:offset,end:offset},newText}]}];
+  }
+  return [];
+}
+
 connection.onCodeAction(async (params) => {
   if (!(await ensureCompilerFacts(params.textDocument.uri))) return [];
   const semanticActions = compilerWorkspace?.graph !== true || compilerSnapshot?.complete === true;
@@ -1928,16 +1950,18 @@ connection.onCodeAction(async (params) => {
         });
       }
     }
+    const visible = analysis.diagnostics.map(d => editorDiagnostic(d, analysis.text));
     for (const diagnostic of params.context.diagnostics) {
       if (diagnostic.source !== "ablac") continue;
       // The editor may still have the previous publication. Take fixes only
       // from the current analysis, even if the same error moved or changed.
       const headline = (typeof diagnostic.message === "string" ? diagnostic.message : diagnostic.message.value).split("\n", 1)[0];
-      const current = analysis.diagnostics.find(d => d.code === diagnostic.code &&
+      const current = visible.find(d => d.code === diagnostic.code &&
         d.range.start === positions.offset(diagnostic.range.start) && d.range.end === positions.offset(diagnostic.range.end) &&
         diagnosticMessage(d).split("\n", 1)[0] === headline);
       if (!current) continue;
-      const given = diagnosticData(current, positions)?.fixes ?? [];
+      const supplied = current.fixes?.length ? current.fixes : await editorRepairs(analysis, current);
+      const given = diagnosticData({...current, fixes:supplied}, positions)?.fixes ?? [];
       for (const fix of given) {
         // Several diagnostics can ask for the same import: one action for it.
         if (actions.some((action) => action.title === fix.title && JSON.stringify(action.edit) === JSON.stringify({ changes: { [analysis.uri]: fix.edits.map((edit) => ({ range: edit.range, newText: edit.newText })) } }))) continue;
@@ -1945,7 +1969,7 @@ connection.onCodeAction(async (params) => {
           title: fix.title,
           kind: CodeActionKind.QuickFix,
           diagnostics: [diagnostic],
-          isPreferred: given.length === 1,
+          isPreferred: current.fixes?.length === 1,
           edit: { changes: { [analysis.uri]: fix.edits.map((edit) => ({ range: edit.range, newText: edit.newText })) } },
         });
         // An import of one file of a directory that has an index re-exporting it: the index is the other way to say it.
@@ -1962,7 +1986,7 @@ connection.onCodeAction(async (params) => {
           });
         }
       }
-      // The rest asks the compiler to validate an edit, which it does for a complete graph only: the fixes above are its own, made for the error.
+      // The rest asks the compiler to validate an edit, which it does for a complete graph only: the fixes above are anchored to a current diagnostic.
       if (!semanticActions) continue;
       // The unused-code warnings also get a removal (the compiler's own fix is the import's, or the rename to `_x`).
       for (const removal of await unusedRemovals(analysis, positions, diagnostic)) {
@@ -1976,9 +2000,8 @@ connection.onCodeAction(async (params) => {
       // Only a diagnostic without fixes of the compiler's gets the editor's own spelling guess (an older compiler).
       if (given.length > 0 || diagnostic.code !== "E_SEMANTIC") continue;
       const start = positions.offset(diagnostic.range.start);
-      const end = positions.offset(diagnostic.range.end);
-      const misspelled = analysis.text.slice(start, end);
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(misspelled)) continue;
+      const misspelled = unknownName(current, analysis.text);
+      if (!misspelled) continue;
       const ranked = completionSymbols(analysis, start, start)
         .filter((symbol) => symbol.name !== misspelled)
         .map((symbol) => ({ symbol, distance: editDistance(misspelled, symbol.name) }))
