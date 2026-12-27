@@ -1,3 +1,4 @@
+import { argumentsEndAt } from "./source.js";
 import type { AblaDiagnostic, AblaFix } from "./model.js";
 import type { PositionMap } from "./positions.js";
 
@@ -98,4 +99,16 @@ export function localRepairs(d: AblaDiagnostic, text: string, uri: string): Abla
     }
   }
   return [];
+}
+
+// Keep the method diagnostic (including its fix) and independent argument errors.
+export function visibleDiagnostics(all: readonly AblaDiagnostic[], text: string): readonly AblaDiagnostic[] {
+  if (!all.some(d => d.code === "E_NAMED_ARGUMENT_TARGET")) return all;
+  const methods = all.filter(d => d.code === "E_SEMANTIC" && (d.display?.detail ?? d.message).includes("method.unknown:"));
+  return all.filter(d => {
+    if (d.code !== "E_NAMED_ARGUMENT_TARGET") return true;
+    const name = /named call `(\w+)` has no method or extension/u.exec(d.message)?.[1];
+    return !name || !methods.some(m => m.range.start >= d.range.start && m.range.end < d.range.end &&
+      text.slice(m.range.start,m.range.end) === name && argumentsEndAt(text,m.range.end,d.range.end));
+  });
 }

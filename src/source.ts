@@ -444,3 +444,10 @@ export function usedEnumCases(text: string, dot: number, name: string): Set<stri
   }
   return used;
 }
+
+// A nested call to the same misspelt method is a separate mistake.
+export function argumentsEndAt(text: string, start: number, end: number): boolean {
+  const {tokens} = scan(text.slice(start,end));
+  return tokens[0]?.text === "(" &&
+    tokens.find(t => t.text === ")" && t.groupDepth === 0)?.end === end - start;
+}

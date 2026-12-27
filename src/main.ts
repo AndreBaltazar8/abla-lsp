@@ -87,7 +87,7 @@ import {
 } from "./editor-features.js";
 import type { AblaDiagnostic, AblaFix, AblaSymbol, DocumentAnalysis } from "./model.js";
 import { implementationsOf, subtypesOf, supertypeIds } from "./hierarchy.js";
-import { diagnosticData, diagnosticMessage, unknownName, editorDiagnostic, localRepairs } from "./diagnostics.js";
+import { visibleDiagnostics, diagnosticData, diagnosticMessage, unknownName, editorDiagnostic, localRepairs } from "./diagnostics.js";
 import { WorkspaceIndex, type EditResult, type RenameRequest, type ResolvedSymbol } from "./index.js";
 import { PositionMap } from "./positions.js";
 import {
@@ -454,7 +454,7 @@ function publishDiagnostics(analysis: DocumentAnalysis, pending: readonly Compil
   connection.sendDiagnostics({
     uri: analysis.uri,
     version: analysis.version,
-    diagnostics: [...analysis.diagnostics.concat(ownership.get(analysis.uri) ?? []).map((diagnostic) => {
+    diagnostics: [...visibleDiagnostics(analysis.diagnostics, analysis.text).concat(ownership.get(analysis.uri) ?? []).map((diagnostic) => {
       diagnostic = editorDiagnostic(diagnostic, analysis.text);
       const related = relatedLocations(diagnostic, analysis, positions);
       return {
@@ -1994,7 +1994,7 @@ connection.onCodeAction(async (params) => {
         });
       }
     }
-    const visible = analysis.diagnostics.map(d => editorDiagnostic(d, analysis.text));
+    const visible = visibleDiagnostics(analysis.diagnostics, analysis.text).map(d => editorDiagnostic(d, analysis.text));
     for (const diagnostic of params.context.diagnostics) {
       if (diagnostic.source !== "ablac") continue;
       // The editor may still have the previous publication. Take fixes only
