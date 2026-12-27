@@ -181,10 +181,17 @@ export class WorkspaceIndex {
     }
     const resolved = this.prepareRename(request.uri, request.position);
     if (resolved === undefined) {
-      return {
-        ok: false,
-        reason: "syntax-only analysis cannot prove that this symbol is unambiguous",
-      };
+      const file = this.document(request.uri);
+      if (file?.authority === "compiler") {
+        const offset = new PositionMap(file.text).offset(request.position);
+        const name = file.text.slice(0, offset).match(/\w+$/u)?.[0] ?? "";
+        const token = name + (file.text.slice(offset).match(/^\w+/u)?.[0] ?? "");
+        const alias = token && file.imports?.some(edge => edge.alias === token);
+        return {ok:false, reason: alias
+          ? "Renaming import aliases is not supported. Change the alias and its uses in this file."
+          : "The compiler did not identify a unique declaration to rename here."};
+      }
+      return {ok:false, reason:"syntax-only analysis cannot prove that this symbol is unambiguous"};
     }
     if (
       this.symbols().some(

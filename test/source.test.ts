@@ -473,3 +473,14 @@ test("raw provider text and a stray quote leave later declarations and completio
   assert.equal(codeAtCursor("$sql { it's unfinished"), true);
   assert.equal(codeAtCursor("'gree"), true);
 });
+
+test("compiler-backed import aliases explain that rename is unsupported", () => {
+  const index = new WorkspaceIndex(new SyntaxAnalyzer());
+  const uri = "file:///workspace/a.ab";
+  const file = index.upsert(uri,1,'import "b.ab" as badges\n');
+  index.upsertAnalysis({...file,authority:"compiler",occurrences:[],
+    imports:[{source:"b.ab",uri:"file:///workspace/b.ab",alias:"badges"}]});
+  const rename = (character:number) => index.rename({uri,position:{line:0,character},newName:"labels"});
+  assert.deepEqual(rename(19),{ok:false,reason:"Renaming import aliases is not supported. Change the alias and its uses in this file."});
+  assert.deepEqual(rename(1),{ok:false,reason:"The compiler did not identify a unique declaration to rename here."});
+});
