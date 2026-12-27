@@ -1463,3 +1463,25 @@ test("the next root waits for worker close and another idle second", async t => 
   await advance(1);
   assert.equal(started,2);
 });
+
+test("method signature and argument labels inside a string interpolation", {
+  skip: real === undefined, timeout: 60000,
+}, async t => {
+  const f = await fixture();
+  const server = new Server();
+  t.after(async () => { await server.stop().catch(() => undefined); await fs.rm(f.root, { recursive: true }); });
+  const text = 'class Grid { fun dark(x: int = 0, y: int = 0): bool = x == y }\n' +
+    'fun main: int {\n    val r = Grid()\n    val cell = "${r.dark()}"\n    cell.size\n}\n';
+  await fs.writeFile(f.file, text);
+  await server.start(f.root, { path: real! });
+  const textDocument = { uri: f.uri };
+  server.notify("textDocument/didOpen", { textDocument: { ...textDocument, version: 1, languageId: "abla", text } });
+  const position = new PositionMap(text).position(text.indexOf("r.dark(") + "r.dark(".length);
+  const params = { textDocument, position };
+  const help = await server.request("textDocument/signatureHelp", params);
+  assert.match((help.result as SignatureHelp | null)?.signatures[0]?.label ?? "", /dark\(x: int.*y: int/);
+  const items = (await server.request("textDocument/completion", params)).result as CompletionItem[];
+  for (const label of ["x =", "y ="]) {
+    assert.deepEqual(items.find(i => i.label === label)?.textEdit, { range: { start: position, end: position }, newText: label + " " });
+  }
+});

@@ -2,6 +2,7 @@ import type { FoldingRange, TextEdit } from "vscode-languageserver/node";
 import type { AblaSymbol, DocumentAnalysis } from "./model.js";
 import { posix as pathPosix } from "node:path";
 import { PositionMap } from "./positions.js";
+import { opaqueEnd } from "./source.js";
 
 export const ablaKeywords = [
   "abstract", "as", "await", "break", "class", "compile", "constructor",
@@ -202,7 +203,19 @@ export function callContext(text: string, offset: number, opening?: GenericOpeni
       else if (character === "*" && next === "/") { blockComment -= 1; cursor += 1; }
     } else if (quoted) {
       if (character === "\\") cursor += 1;
-      else if (character === '"') quoted = false;
+      else if (character === "$" && next === "{") {
+        stack.push({ opening: "${" });
+        quoted = false;
+        cursor += 1;
+      } else if (character === '"') quoted = false;
+    } else if (character === "'" || character === "$") {
+      const end = opaqueEnd(text, cursor);
+      if (end === -1) return undefined;
+      if (end !== undefined) cursor = end - 1;
+    } else if (character === '"' && text.startsWith('"""', cursor)) {
+      const end = text.indexOf('"""', cursor + 3);
+      if (end < 0) return undefined;
+      cursor = end + 2;
     } else if (character === '"') quoted = true;
     else if (character === "/" && next === "/") { lineComment = true; cursor += 1; }
     else if (character === "/" && next === "*") { blockComment = 1; cursor += 1; }
@@ -217,7 +230,7 @@ export function callContext(text: string, offset: number, opening?: GenericOpeni
       }
       stack.push(group);
     } else if (character === ")" || character === "]" || character === "}") {
-      stack.pop();
+      if (stack.pop()?.opening === "${" && character === "}") quoted = true;
     } else if (character === ",") {
       const call = stack.at(-1)?.call;
       if (call !== undefined) call.activeParameter += 1;

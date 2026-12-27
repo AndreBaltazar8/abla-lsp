@@ -40,7 +40,7 @@ const provider = /\$[A-Za-z_]\w*\s*\{/y;
 
 // A braced provider owns the text between its delimiters. Its quotes and
 // URLs are not Abla tokens. Don't guess a string context in a partial body.
-function opaqueEnd(text: string, start: number): number | undefined {
+export function opaqueEnd(text: string, start: number): number | undefined {
   if (text[start] === "'") {
     characterLiteral.lastIndex = start;
     return characterLiteral.test(text) ? characterLiteral.lastIndex : undefined;

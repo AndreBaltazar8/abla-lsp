@@ -361,3 +361,17 @@ test("an import of one file of a directory with an index is offered through the 
   assert.equal(indexImportEdit("import \"abla/text\"\n", "/p/src/game.ab", read), undefined, "a library module");
   assert.equal(indexImportEdit("import \"./other/mesh.ab\"\n", "/p/src/game.ab", read), undefined, "a directory with no index");
 });
+
+test("signature context enters interpolation but does not count its commas in the outer call", () => {
+  const text = 'line("literal fake(, ${format("a,b", "${nested(1, 2)}", 3)}", 4)';
+  assert.equal(callContext(text, text.indexOf("fake(") + 5)?.name, "line");
+  for (const [needle, name, activeParameter] of [["2)", "nested", 1], ["3)", "format", 2], ["4)", "line", 1]] as const) {
+    assert.deepEqual(callContext(text, text.indexOf(needle)), { name, nameOffset: text.indexOf(name), activeParameter });
+  }
+  const raw = 'line("""${fake(';
+  assert.equal(callContext(raw, raw.length), undefined);
+  const bytes = "line(\"${format('}', ";
+  assert.equal(callContext(bytes, bytes.length)?.activeParameter, 1);
+  const escaped = 'line("\\${fake(';
+  assert.equal(callContext(escaped, escaped.length)?.name, "line");
+});
