@@ -2,7 +2,7 @@
   "name": "abla-language-server",
   "displayName": "Abla Language Server",
   "description": "Compiler-backed navigation, diagnostics, semantic editing, and refactoring for Abla",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "publisher": "andrebaltazar8",
   "license": "MIT",
   "homepage": "https://abla.dev",

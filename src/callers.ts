@@ -90,7 +90,7 @@ export async function checkCallers(
     signal.throwIfAborted();
     worker = create();
     await worker.start({workspaceRoots: roots, analysisMode: snapshot.analysisMode ?? "graph-v2",
-      clientName: "abla-lsp", clientVersion: "0.5.1"});
+      clientName: "abla-lsp", clientVersion: "0.5.2"});
     for (const document of open) await worker.open(document, signal);
     for (const [uri, text] of candidates) {
       current = uri;
