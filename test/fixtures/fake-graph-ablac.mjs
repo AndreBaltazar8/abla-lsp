@@ -31,7 +31,8 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(method==='analyze') {
   const fields=graph?params.fields:undefined;
   const values=fields===undefined?docs:docs.map(d=>Object.fromEntries(Object.entries(d).filter(([k])=>['uri','version','text',...fields].includes(k))));
-  const current=new Map(values.map(d=>[d.uri,JSON.stringify(d)]));
+  // The graph fingerprints the document before projecting the requested fields.
+  const current=new Map(docs.map(d=>[d.uri,JSON.stringify(d)]));
   let delta={};let shown=values;
   if(stable&&params.since!==undefined){
    const previous=generations.get(params.since);

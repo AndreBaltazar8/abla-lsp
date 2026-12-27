@@ -159,16 +159,17 @@ export class CompilerClient {
     params: CompilerAnalyzeParams = {},
     signal?: AbortSignal,
   ): Promise<CompilerWorkspaceSnapshot> {
-    // With `since` the compiler sends only what changed from the answer held; the same fields must have been asked for, or the held
-    // documents would lack what this one wants.
+    // A full answer also covers the normal diagnostics projection after
+    // navigation. Never widen a projection without fetching the missing rows.
     const fields = JSON.stringify(params.fields ?? null);
-    const delta = this.#since && this.#heldRevision !== undefined && this.#heldFields === fields;
+    const narrow = this.#heldFields === "null" && fields === '["diagnostics","symbols"]';
+    const delta = this.#since && this.#heldRevision !== undefined && (this.#heldFields === fields || narrow);
     const snapshot = await this.request<CompilerWireSnapshot>(
       "analyze",
       delta ? { ...params, since: this.#heldRevision } : params,
       signal,
     );
-    if (delta && snapshot.full === false && this.#canMerge(snapshot)) return this.#merge(snapshot, fields);
+    if (delta && snapshot.full === false && this.#canMerge(snapshot)) return this.#merge(snapshot, fields, narrow);
     if (delta && snapshot.full === false) {
       // A delta that does not fit what is held (it should not happen): start again from a whole answer.
       this.#held.clear(); this.#heldRevision = undefined;
@@ -197,7 +198,7 @@ export class CompilerClient {
   }
 
   /** The answer held, brought up to date by a delta: unchanged documents kept as they are, changed ones normalized, removed ones gone. */
-  #merge(snapshot: CompilerWireSnapshot, fields: string): CompilerWorkspaceSnapshot {
+  #merge(snapshot: CompilerWireSnapshot, fields: string, narrow: boolean): CompilerWorkspaceSnapshot {
     for (const uri of snapshot.removed ?? []) { this.#sources.delete(compilerUriKey(uri)); }
     for (const document of snapshot.documents) {
       this.#sources.set(compilerUriKey(document.uri), { uri: document.uri, map: new Utf8OffsetMap(document.text) });
@@ -209,7 +210,7 @@ export class CompilerClient {
     const documents: CompilerDocumentSnapshot[] = [];
     for (const [key, held] of this.#held) {
       if (gone.has(key)) continue;
-      documents.push(replaced.get(key) ?? held);
+      documents.push(replaced.get(key) ?? (narrow ? { ...held, occurrences: [], occurrencesAvailable: false } : held));
       replaced.delete(key);
     }
     for (const document of replaced.values()) documents.push(document);

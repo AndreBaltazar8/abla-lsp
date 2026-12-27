@@ -96,6 +96,12 @@ test("graph-v2: a different set of fields is a whole analysis, and a graph-v1 co
   await client.analyze();
   const sent = await analyzes();
   assert.deepEqual(sent.map((message) => message.params.since), [undefined, undefined, "1"]);
+  const projected = await client.analyze({ fields: ["diagnostics", "symbols"] });
+  assert.equal(projected.documents[0]?.occurrencesAvailable, false);
+  assert.deepEqual(projected.documents[0]?.occurrences, []);
+  assert.equal(all.documents[0]?.occurrences.length, 1, "the previous snapshot is immutable");
+  assert.deepEqual((await client.analyze()).documents, all.documents);
+  assert.deepEqual((await analyzes()).slice(-2).map(m => m.params.since), ["1", undefined]);
   await client.stop();
   const old = await session(context, "graph");
   const rejected = await old.client.start({ workspaceRoots: [], clientName: "t", clientVersion: "0", analysisMode: "graph-v1" });
