@@ -1377,14 +1377,18 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
     }));
   }
   if (params.context?.triggerCharacter === "/" || !codeAtCursor(before)) return [];
-  if (!(await ensureCompilerFacts(uri, false, false))) return [];
+  const workspace = compilerWorkspace;
+  const pending = workspace && version !== undefined && before.endsWith(".")
+    ? await workspace.pendingMembers(uri, version, offset).catch(() => null) : null;
+  if (pending && (workspace !== compilerWorkspace || documents.get(uri)?.version !== version)) return [];
+  if (!pending && !(await ensureCompilerFacts(uri, false, false))) return [];
   let analysis = index.document(uri);
   if (!analysis || analysis.text !== text) return [];
   let begin = offset;
   while (begin > 0 && /[A-Za-z0-9_]/.test(analysis.text[begin - 1] ?? "")) begin -= 1;
   const isMember = begin > 0 && analysis.text[begin - 1] === ".";
   // A member query already has the receiver's type and its members. Only the local fallback and `is` arms need occurrence rows.
-  const compilerMembers = isMember ? await queryCompletionMembers(analysis, offset) : null;
+  const compilerMembers = pending ?? (isMember ? await queryCompletionMembers(analysis, offset) : null);
   if ((isMember && compilerMembers === null) || isArmContext(analysis.text, offset) !== undefined) {
     const source = analysis.text;
     if (!(await ensureCompilerFacts(params.textDocument.uri))) return [];

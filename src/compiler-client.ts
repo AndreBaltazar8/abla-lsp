@@ -74,6 +74,7 @@ export class CompilerClient {
   #sourceRevision: string | undefined;
   #document = false;
   #members = false;
+  #memberEdit = false;
   #importable = false;
   #missingImports = false;
   #format = false;
@@ -135,6 +136,7 @@ export class CompilerClient {
     this.#since = params.analysisMode === "graph-v2" && initialized.capabilities.includes("analysis-since-v1");
     this.#document = initialized.capabilities.includes("analysis-document-v1");
     this.#members = initialized.capabilities.includes("analysis-members-v1");
+    this.#memberEdit = initialized.capabilities.includes("analysis-member-edit-v1");
     this.#importable = initialized.capabilities.includes("analysis-importable-v1");
     this.#missingImports = initialized.capabilities.includes("analysis-missing-imports-v1");
     this.#format = initialized.capabilities.includes("format-v1");
@@ -327,11 +329,14 @@ export class CompilerClient {
     return { ...result, value, ...(result.pending === undefined ? {} : { pending: normalizePending(result.pending, maps) }) };
   }
 
-  async members(uri: string, revision: string, offset: number): Promise<CompilerMembers | null> {
+  async members(uri: string, revision: string, offset: number, pending?: CompilerDocumentParams): Promise<CompilerMembers | null> {
+    if (pending && !this.#memberEdit) return null;
     if (!this.#members || revision !== this.#sourceRevision) return null;
     const source = this.#source(uri);
     const answer = await this.request<CompilerMembers | null>("query/members", {
-      uri, revision, offset: source.map.byteOffset(offset),
+      uri, revision, ...(pending ? {
+        offset: Buffer.byteLength(pending.text.slice(0, offset)), pendingVersion: pending.version,
+      } : { offset: source.map.byteOffset(offset) }),
     });
     if (answer === null || revision !== this.#sourceRevision) return null;
     return { ...answer, items: answer.items.map(member => this.#normalizeImport(member, source.map)) };

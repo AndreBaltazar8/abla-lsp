@@ -10,7 +10,7 @@ import type { AblaSymbol } from "./model.js";
 import { compilerUriKey, Utf8OffsetMap } from "./encoding.js";
 
 type Transport = Pick<CompilerClient, "analyze" | "open" | "change" | "close" | "definition" | "hover" | "references"> &
-  Partial<Pick<CompilerClient, "hierarchy" | "resolve" | "ownership">>;
+  Partial<Pick<CompilerClient, "hierarchy" | "resolve" | "ownership" | "members">>;
 export type PositionValue = AblaSymbol | CompilerHover | readonly CompilerLocation[] | readonly AblaSymbol[] | null;
 export class SupersededAnalysis extends Error {
   constructor() { super("analysis was superseded by an edit or project switch"); }
@@ -173,6 +173,20 @@ export class CompilerWorkspace {
     return this.#serial(() => this.#client.close({ uri })).then(() => this.schedule());
   }
   invalidate(): void { this.#epoch += 1; this.schedule(); }
+
+  // Queue behind the overlay write, without cancelling the ordinary diagnostics timer.
+  // Only the compiler can prove the receiver and all the graph inputs still match.
+  async pendingMembers(uri: string, version: number, offset: number) {
+    const epoch = this.#epoch;
+    const snapshot = this.#snapshot;
+    const overlay = this.#overlays.get(compilerUriKey(uri));
+    if (!snapshot || this.#snapshotEpoch !== epoch - 1 || !overlay || overlay.version !== version) return null;
+    return this.#serial(async () => {
+      if (epoch !== this.#epoch || this.#snapshot !== snapshot) return null;
+      const result = await this.#client.members?.(uri, snapshot.revision, offset, overlay);
+      return epoch === this.#epoch && this.#snapshot === snapshot ? result ?? null : null;
+    });
+  }
 
   schedule(delay = 50): void {
     if (this.#disposed) return;

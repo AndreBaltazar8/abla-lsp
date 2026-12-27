@@ -44,6 +44,37 @@ class FakeTransport {
   async definition(params: CompilerPositionParams) { return this.hover(params); }
   async references(params: CompilerPositionParams) { return { ...(await this.hover(params)), value: [] }; }
 }
+test("a dot query follows its overlay, skips foreground analysis and drops superseded replies", async () => {
+  const started = deferred(), release = deferred();
+  class MemberTransport extends FakeTransport {
+    async members(_uri: string, revision: string, offset: number, pending?: CompilerDocumentParams) {
+      assert.equal(this.text, pending?.text);
+      assert.equal(revision, String(this.revision - 1));
+      assert.equal(offset, pending?.text.length);
+      if (pending?.version === 3) { started.resolve(); await release.promise; }
+      return { receiver: { type: "Item" }, items: [] };
+    }
+  }
+  const fake = new MemberTransport();
+  const worker = new CompilerWorkspace(fake, { roots: [], capabilities, accept: () => {} });
+  try {
+    await worker.update("open", { uri, version: 1, text: "item.name" });
+    await worker.ensure(uri);
+    const change = worker.update("change", { uri, version: 2, text: "item." });
+    const answer = await worker.pendingMembers(uri, 2, 5);
+    await change;
+    assert.equal(answer?.receiver.type, "Item");
+    assert.equal(fake.analyses.length, 1);
+    await worker.ensure(uri);
+    await worker.update("change", { uri, version: 3, text: "next." });
+    const late = worker.pendingMembers(uri, 3, 5);
+    await started.promise;
+    worker.invalidate();
+    release.resolve();
+    assert.equal(await late, null);
+  } finally { release.resolve(); worker.dispose(); }
+});
+
 test("worker coalesces edits behind one analysis and never accepts the obsolete view", async () => {
   const fake = new FakeTransport(); const started = deferred(); const release = deferred();
   fake.beforeAnalyze = async () => { if (fake.analyses.length === 1) { started.resolve(); await release.promise; } };
