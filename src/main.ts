@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { OutsideChecks } from "./outside-checks.js";
 
 import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
@@ -654,7 +655,18 @@ async function startCompiler(): Promise<void> {
     }
     if (initialized === undefined) throw new Error("compiler analysis did not start");
     if (initialized.protocolVersion !== 1) throw new Error(`compiler analysis protocol ${initialized.protocolVersion} is unsupported`);
+    const { entryPoints: _entry, ...settings } = initialize;
+    const outside = new OutsideChecks(createClient, {...settings, analysisMode: "graph-v2"}, file => {
+      const current = index.document(file.uri);
+      if (compiler !== candidate || documents.get(file.uri)?.version !== file.version ||
+          current?.version !== file.version || current.text !== file.text ||
+          !compilerSnapshot?.documents.some(d => d.uri === file.uri && d.syntaxOnly)) return;
+      const checked = {...current, diagnostics: file.diagnostics};
+      index.upsertAnalysis(checked);
+      publishDiagnostics(checked);
+    }, message => connection.console.warn(message));
     const workspace = new CompilerWorkspace(candidate, {
+      outside,
       roots: workspaceRoots, capabilities: initialized.capabilities,
       accept: acceptCompilerSnapshot,
       failed: () => {
@@ -783,9 +795,10 @@ function acceptCompilerSnapshot(snapshot: CompilerWorkspaceSnapshot): void {
     };
     index.upsertAnalysis(analysis);
     if (documents.get(document.uri) !== undefined && document.diagnosticsAvailable !== false) {
-      if (document.syntaxOnly && previous?.authority === "compiler" && previous.text === document.text &&
-          !document.diagnostics.length && previous.diagnostics.length) {
-        index.upsertAnalysis({ ...analysis, diagnostics: previous.diagnostics });
+      if (document.syntaxOnly && !document.diagnostics.length) {
+        cancelClear(document.uri);
+        if (previous?.authority === "compiler" && previous.text === document.text)
+          index.upsertAnalysis({ ...analysis, diagnostics: previous.diagnostics });
         continue;
       }
       publishDiagnostics(analysis, snapshot.pending?.filter((site) => compilerUriKey(site.uri) === compilerUriKey(document.uri)));

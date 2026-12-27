@@ -1,3 +1,5 @@
+import type { CompilerWorkspaceSnapshot } from "../src/compiler-protocol.js";
+import { OutsideChecks } from "../src/outside-checks.js";
 import {checkCallers, mergeCallerEdits, validateRename} from "../src/callers.js";
 import { CancellationTokenSource } from "vscode-languageserver/node";
 import assert from "node:assert/strict";
@@ -1250,3 +1252,89 @@ for (const mode of ["slow", "superseded", "die", "fail", "cancel", "stall"]) {
     }
   });
 }
+
+test("outside callers follow a transitive import through an unsaved overlay", {skip: !real, timeout: 60000}, async t => {
+  const f = await fixture();
+  const server = new Server();
+  t.after(async () => { await server.stop().catch(() => undefined); await fs.rm(f.root, {recursive:true, force:true}); });
+  const source = "fun answer(): int = 1\n";
+  const middle = 'export import "dep.ab"\n';
+  const caller = 'import "middle.ab"\nfun main: int = answer()\n';
+  const uri = (name: string) => pathToFileURL(path.join(f.root, name)).href;
+  const callers = ["a.ab","b.ab"];
+  for (const [file, text] of Object.entries({
+    "dep.ab":source, "old.ab":source, "middle.ab":'export import "old.ab"\n',
+    "a.ab":caller, "b.ab":caller.replace("answer()", "answer() + 1"),
+  })) await fs.writeFile(path.join(f.root,file), text);
+  const open = async (target: Server, dependency: string) => {
+    await target.start(f.root,{path:real!});
+    for (const file of [...callers,"middle.ab","dep.ab"]) {
+      const text = file === "middle.ab" ? middle : file === "dep.ab" ? dependency : await fs.readFile(path.join(f.root,file),"utf8");
+      target.notify("textDocument/didOpen", {textDocument:{uri:uri(file),text,version:1,languageId:"abla"}});
+    }
+  };
+  const diagnostics = (m:Message,file:string) => {
+    if (m.method !== "textDocument/publishDiagnostics") return;
+    const p = m.params as {uri:string,diagnostics:{severity:number,message:string}[]};
+    return p.uri === uri(file) ? p.diagnostics : undefined;
+  };
+  const answers = (target: Server, broken:boolean) => Promise.all(callers.map(async file => {
+    const message = await target.wait(m => diagnostics(m,file)?.some(d => d.severity === 1) === broken);
+    return diagnostics(message,file);
+  }));
+  await open(server,source);
+  await server.request("textDocument/documentSymbol", {textDocument:{uri:uri("dep.ab")}});
+  const bad = source.replace("answer", "missing");
+  const change = (version:number,text:string) => server.notify("textDocument/didChange",
+    {textDocument:{uri:uri("dep.ab"), version}, contentChanges:[{text}]});
+  server.messages.length = 0;
+  change(2,bad);
+  const broken = await answers(server,true);
+  for (const file of callers) assert.ok(!server.messages.some(m => diagnostics(m,file)?.length === 0));
+  const fresh = new Server();
+  try {
+    await open(fresh,bad);
+    assert.deepEqual(broken,await answers(fresh,true));
+  } finally { await fresh.stop(); }
+  server.messages.length = 0;
+  change(3,source);
+  assert.deepEqual(await answers(server,false),[[],[]]);
+});
+
+
+test("outside callers discard a late answer, retain unknowns and invalidate only reachable edges", async () => {
+  const root = {uri:"file:///a.ab", text:'import "b.ab"', version:1, symbols:[], diagnostics:[], occurrences:[],
+    imports:[{uri:"file:///b.ab", source:"b.ab", alias:""}]};
+  const overlays = new Map([["/a.ab", root]]);
+  const snapshot: CompilerWorkspaceSnapshot = {analysisMode:"graph-v2", revision:"a", complete:true,
+    documents:[{...root, syntaxOnly:true}]};
+  const fresh = {...snapshot,documents:[root]};
+  let starts = 0;
+  let release!: (s: CompilerWorkspaceSnapshot) => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  let published = 0;
+  const checks = new OutsideChecks(() => ({
+    async start() { return {compilerVersion:"test",protocolVersion:1,capabilities:[]}; },
+    async open() {}, terminate() {},
+    async analyze() {
+      starts++;
+      if (starts === 1) return new Promise<CompilerWorkspaceSnapshot>(r => {release = r; entered();});
+      return {...fresh,complete:starts !== 2};
+    },
+  }), {workspaceRoots:[],clientName:"test",clientVersion:"1"}, () => published++, assert.fail);
+  const old = checks.refresh(snapshot,overlays);
+  await waiting;
+  checks.invalidate("file:///b.ab");
+  release(fresh);
+  await old;
+  await checks.refresh(snapshot,overlays);
+  assert.equal(published,0);
+  await checks.refresh(snapshot,overlays);
+  checks.invalidate("file:///other.ab");
+  await checks.refresh(snapshot,overlays);
+  assert.equal(published,1);
+  checks.invalidate("file:///b.ab");
+  await checks.refresh(snapshot,overlays);
+  assert.equal(published,2);
+});

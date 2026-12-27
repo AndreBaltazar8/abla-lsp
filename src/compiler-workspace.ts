@@ -1,3 +1,4 @@
+import type { OutsideChecks } from "./outside-checks.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,6 +66,7 @@ export class CompilerWorkspace {
   readonly stableIds: boolean;
   /** analysis-resolve-v1: a symbol's documentation, signature and module on request (completionItem/resolve). */
   readonly resolvable: boolean;
+  readonly #outside: OutsideChecks | undefined;
   readonly #client: Transport;
   readonly #roots: readonly string[];
   readonly #accept: (snapshot: CompilerWorkspaceSnapshot) => void;
@@ -90,6 +92,7 @@ export class CompilerWorkspace {
 
   constructor(client: Transport, options: {
     readonly roots: readonly string[]; readonly capabilities: readonly string[];
+    readonly outside?: OutsideChecks;
     readonly accept: (snapshot: CompilerWorkspaceSnapshot) => void;
     readonly log?: (message: string) => void;
     /** A terminal failure of the scheduled refresh, including cancellation without a replacement. */
@@ -101,6 +104,7 @@ export class CompilerWorkspace {
     if (options.failed) this.#failed = options.failed;
     this.#entry = options.entry;
     this.#deferredDelay = options.deferredDelay;
+    this.#outside = options.outside;
     this.#client = client; this.#roots = options.roots; this.#accept = options.accept;
     this.#log = options.log ?? (() => undefined);
     this.graph = options.capabilities.includes("module-graph-analysis-v1");
@@ -152,6 +156,7 @@ export class CompilerWorkspace {
 
   get generation(): number { return this.#epoch; }
   dispose(): void {
+    this.#outside?.invalidate();
     this.#disposed = true; this.#epoch += 1;
     if (this.#timer !== undefined) clearTimeout(this.#timer);
     if (this.#deferredTimer !== undefined) clearTimeout(this.#deferredTimer);
@@ -167,16 +172,18 @@ export class CompilerWorkspace {
 
   update(method: "open" | "change", document: CompilerDocumentParams): Promise<void> {
     if (this.graph && !compilerLocalUri(document.uri)) return Promise.resolve();
+    this.#outside?.invalidate(document.uri);
     this.#epoch += 1; this.#latestUri = document.uri;
     this.#overlays.set(compilerUriKey(document.uri), document);
     return this.#serial(() => this.#client[method](document)).then(() => this.schedule());
   }
   close(uri: string): Promise<void> {
     if (this.graph && !compilerLocalUri(uri)) return Promise.resolve();
+    this.#outside?.invalidate(uri);
     this.#epoch += 1; this.#overlays.delete(compilerUriKey(uri));
     return this.#serial(() => this.#client.close({ uri })).then(() => this.schedule());
   }
-  invalidate(): void { this.#epoch += 1; this.schedule(); }
+  invalidate(): void { this.#outside?.invalidate(); this.#epoch += 1; this.schedule(); }
 
   // Queue behind the overlay write, without cancelling the ordinary diagnostics timer.
   // Only the compiler can prove the receiver and all the graph inputs still match.
@@ -230,6 +237,7 @@ export class CompilerWorkspace {
     if (this.#disposed || epoch !== this.#epoch) return undefined;
     this.#scope = scope; this.#snapshotEpoch = epoch; this.#snapshot = result;
     this.#accept(result);
+    void this.#outside?.refresh(result, this.#overlays);
     this.#followDeferred(result, epoch);
     return result;
   }
