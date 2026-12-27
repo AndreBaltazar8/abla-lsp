@@ -1302,7 +1302,8 @@ test("outside callers follow a transitive import through an unsaved overlay", {s
 });
 
 
-test("outside callers discard a late answer, retain unknowns and invalidate only reachable edges", async () => {
+test("outside callers discard a late answer, retain unknowns and invalidate only reachable edges", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
   const root = {uri:"file:///a.ab", text:'import "b.ab"', version:1, symbols:[], diagnostics:[], occurrences:[],
     imports:[{uri:"file:///b.ab", source:"b.ab", alias:""}]};
   const overlays = new Map([["/a.ab", root]]);
@@ -1323,18 +1324,51 @@ test("outside callers discard a late answer, retain unknowns and invalidate only
       return {...fresh,complete:starts !== 2};
     },
   }), {workspaceRoots:[],clientName:"test",clientVersion:"1"}, () => published++, assert.fail);
-  const old = checks.refresh(snapshot,overlays);
+  const refresh = async () => {
+    checks.schedule(snapshot, overlays);
+    t.mock.timers.tick(1000);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  checks.schedule(snapshot,overlays);
+  t.mock.timers.tick(999);
+  assert.equal(starts,0);
+  t.mock.timers.tick(1);
   await waiting;
   checks.invalidate("file:///b.ab");
   release(fresh);
-  await old;
-  await checks.refresh(snapshot,overlays);
+  await refresh();
   assert.equal(published,0);
-  await checks.refresh(snapshot,overlays);
+  await refresh();
   checks.invalidate("file:///other.ab");
-  await checks.refresh(snapshot,overlays);
+  await refresh();
   assert.equal(published,1);
   checks.invalidate("file:///b.ab");
-  await checks.refresh(snapshot,overlays);
+  await refresh();
   assert.equal(published,2);
+});
+
+test("outside callers run newest first, two per quiet period, and stop on edit", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const files = [1,2,3,4,5].map(i => ({uri:"file:///"+i+".ab",text:'import "b.ab"',version:1,
+    symbols:[], diagnostics:[], occurrences:[], syntaxOnly:true}));
+  const order: string[] = [];
+  const checks = new OutsideChecks(() => ({
+    async start() { return {compilerVersion:"test",protocolVersion:1,capabilities:[]}; },
+    async open() {}, terminate() {},
+    async analyze(params) {
+      order.push(params!.roots![0]!);
+      return {revision:"a",documents:[],complete:false};
+    },
+  }), {workspaceRoots:[],clientName:"test",clientVersion:"1"}, () => assert.fail(), assert.fail);
+  checks.schedule({revision:"a",analysisMode:"graph-v2",documents:files},
+    new Map(files.map(file => [file.uri.slice(7),file])));
+  t.mock.timers.tick(1000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(order,["/5.ab","/4.ab"]);
+  t.mock.timers.tick(1000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(order,["/5.ab","/4.ab","/3.ab","/2.ab"]);
+  checks.invalidate();
+  t.mock.timers.tick(2000);
+  assert.equal(order.length,4);
 });

@@ -174,6 +174,7 @@ export class CompilerWorkspace {
     if (this.graph && !compilerLocalUri(document.uri)) return Promise.resolve();
     this.#outside?.invalidate(document.uri);
     this.#epoch += 1; this.#latestUri = document.uri;
+    this.#overlays.delete(compilerUriKey(document.uri));
     this.#overlays.set(compilerUriKey(document.uri), document);
     return this.#serial(() => this.#client[method](document)).then(() => this.schedule());
   }
@@ -237,7 +238,7 @@ export class CompilerWorkspace {
     if (this.#disposed || epoch !== this.#epoch) return undefined;
     this.#scope = scope; this.#snapshotEpoch = epoch; this.#snapshot = result;
     this.#accept(result);
-    void this.#outside?.refresh(result, this.#overlays);
+    this.#outside?.schedule(result, this.#overlays);
     this.#followDeferred(result, epoch);
     return result;
   }

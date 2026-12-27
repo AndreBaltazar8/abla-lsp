@@ -20,6 +20,8 @@ function dependencies(root: CompilerDocumentSnapshot, snapshot: CompilerWorkspac
 // open callers as roots in isolation so queries keep the primary revision.
 export class OutsideChecks {
   readonly #checked = new Map<string, Set<string>>();
+  #epoch = 0;
+  #timer: ReturnType<typeof setTimeout> | undefined;
   #worker: Worker | undefined;
 
   constructor(
@@ -30,6 +32,9 @@ export class OutsideChecks {
   ) {}
 
   invalidate(uri?: string): void {
+    this.#epoch++;
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
     const old = this.#worker;
     this.#worker = undefined;
     old?.terminate();
@@ -38,20 +43,38 @@ export class OutsideChecks {
     }
   }
 
-  async refresh(snapshot: CompilerWorkspaceSnapshot, overlays: ReadonlyMap<string, CompilerDocumentParams>): Promise<void> {
-    if (snapshot.analysisMode !== "graph-v2") return;
-    const pending: CompilerDocumentParams[] = [];
+  // The overlay map is in edit/open order. A pause earns two checks;
+  // further batches wait another second and edits cancel the queue.
+  schedule(snapshot: CompilerWorkspaceSnapshot, overlays: ReadonlyMap<string, CompilerDocumentParams>): void {
+    if (snapshot.analysisMode !== "graph-v2" || this.#worker) return;
+    this.#epoch++;
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    if (snapshot.deferred?.includes("outside-types")) return;
+    const pending = new Set<string>();
     for (const file of snapshot.documents) {
       const key = compilerUriKey(file.uri);
       const open = overlays.get(key);
       if (!open) continue;
-      if (!file.syntaxOnly) {
-        this.#checked.delete(key);
-      } else if (!file.diagnostics.length && !this.#checked.has(key) && /\bimport\b/u.test(open.text)) {
-        pending.push(open);
-      }
+      if (!file.syntaxOnly) this.#checked.delete(key);
+      else if (!file.diagnostics.length && !this.#checked.has(key) && /\bimport\b/u.test(open.text)) pending.add(key);
     }
-    if (!pending.length || this.#worker || snapshot.deferred?.includes("outside-types")) return;
+    const queue = [...overlays].reverse().filter(([key]) => pending.has(key)).map(([,doc]) => doc);
+    const epoch = this.#epoch;
+    const next = () => {
+      if (!queue.length) return;
+      this.#timer = setTimeout(async () => {
+        this.#timer = undefined;
+        const batch = queue.splice(0, 2);
+        await this.#refresh(overlays, batch);
+        if (epoch === this.#epoch) next();
+      }, 1000);
+    };
+    next();
+  }
+
+  async #refresh(overlays: ReadonlyMap<string, CompilerDocumentParams>,
+                pending: readonly CompilerDocumentParams[]): Promise<void> {
     const worker = this.#worker = this.create();
     try {
       await worker.start(this.options);
