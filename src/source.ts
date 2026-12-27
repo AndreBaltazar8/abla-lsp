@@ -418,3 +418,29 @@ export function identifierAt(
     (occurrence) => occurrence.range.start <= offset && offset < occurrence.range.end,
   );
 }
+
+/** In a qualified enum pattern, rank cases already handled by this when last.
+ * Ignore comments, strings and arms inside other blocks. */
+export function usedEnumCases(text: string, dot: number, name: string): Set<string> | undefined {
+  const {tokens, matchingBraces} = scan(text);
+  const at = tokens.findIndex(t => t.start === dot) - 1;
+  const receiver = tokens[at];
+  if (!receiver || receiver.text !== name || !receiver.depth) return;
+  const prior = tokens[at - 1];
+  if (!prior || (prior.text !== "{" && !text.slice(prior.end,receiver.start).includes("\n"))) return;
+  if (prior.text === ">" && tokens[at - 2]?.text === "-") return;
+  const open = tokens.slice(0,at).findLastIndex(t => t.text === "{" && t.depth === receiver.depth - 1);
+  const brace = tokens[open];
+  if (!brace || brace.groupDepth !== receiver.groupDepth || tokens[open-1]?.text !== ")") return;
+  const paren = tokens.slice(0,open).findLastIndex(t => t.text === "(" && t.groupDepth === brace.groupDepth);
+  if (tokens[paren-1]?.text !== "when") return;
+  const used = new Set<string>();
+  const end = matchingBraces.get(open) ?? tokens.length;
+  for (let i = open + 1; i < end; i++) {
+    const t = tokens[i]!;
+    if (t.depth === receiver.depth && t.groupDepth === receiver.groupDepth && t.text === name && i !== at &&
+        tokens[i+1]?.text === "." && tokens[i+3]?.text === "-" && tokens[i+4]?.text === ">")
+      used.add(tokens[i+2]!.text);
+  }
+  return used;
+}

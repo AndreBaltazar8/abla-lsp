@@ -107,7 +107,7 @@ import {
   type RemoveDeadCodeRequest,
   type ToggleCompileTimeRequest,
 } from "./refactors.js";
-import { codeAtCursor, identifierAt, importCompletionContext, SyntaxAnalyzer } from "./source.js";
+import { usedEnumCases, codeAtCursor, identifierAt, importCompletionContext, SyntaxAnalyzer } from "./source.js";
 import { removeUnusedDeclaration, removeUnusedLocal, withPreview, type TextRemoval } from "./unused-fixes.js";
 import {
   applyStagedRecipe,
@@ -1473,12 +1473,14 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
       sortText: `0-${symbol.name}`,
     });
   }
+  let pattern: Set<string> | undefined;
   if (begin > 0 && analysis.text[begin - 1] === ".") {
     // What an enum has beside its variants: `Button.fromValue`, `b.value`.
     const receiver = receiverBefore(analysis, begin - 1);
     const type = receiver?.type ?? compilerMembers?.receiver.type;
     const enumReceiver = receiver === undefined || type === undefined ? receiver : { ...receiver, type };
     for (const member of enumReceiver === undefined ? [] : enumMembers(index.symbols(), enumReceiver)) {
+      if (member.label === "fromValue" && receiver) pattern = usedEnumCases(text, begin - 1, receiver.name);
       if (prefix !== "" && !member.label.toLocaleLowerCase().startsWith(prefix)) continue;
       items.set(`enum:${member.label}`, {
         label: member.label, kind: member.kind === "function" ? CompletionItemKind.Method : CompletionItemKind.Property,
@@ -1539,6 +1541,13 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
     for (const item of candidates) {
       if (!blocked.has(item.name) && item.name.toLocaleLowerCase().startsWith(prefix)) addImport(item, completionKind(item));
     }
+  }
+  if (pattern) {
+    const used = pattern;
+    return [...items.values()]
+      .filter(item => item.kind !== CompletionItemKind.Method && item.kind !== CompletionItemKind.Function)
+      .map(item => ({...item, sortText: (used.has(item.label) ? "1-" : "0-") + item.label}))
+      .sort((a,b) => Number(used.has(a.label)) - Number(used.has(b.label))).slice(0, 250);
   }
   return [...items.values()].slice(0, 250);
 });

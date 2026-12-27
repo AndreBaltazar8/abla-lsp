@@ -1372,3 +1372,20 @@ test("outside callers run newest first, two per quiet period, and stop on edit",
   t.mock.timers.tick(2000);
   assert.equal(order.length,4);
 });
+
+test("enum patterns rank unused cases first and exclude factories only in arms", {skip: !real}, async t => {
+  const f = await fixture();
+  const server = new Server();
+  t.after(async () => { await server.stop(); await fs.rm(f.root,{recursive:true,force:true}); });
+  const text = 'enum Mode { Small, Large }\nfun show(m: Mode): string = when (m) {\n    Mode.Small -> "small"\n    Mode. -> "large"\n}\nfun main { val x = Mode. }\n';
+  await fs.writeFile(f.file,text);
+  await server.start(f.root,{path:real!});
+  const textDocument = {uri:f.uri};
+  server.notify("textDocument/didOpen", {textDocument:{...textDocument,text,version:1,languageId:"abla"}});
+  const complete = async (offset:number) => (await server.request("textDocument/completion",
+    {textDocument,position:new PositionMap(text).position(offset)})).result as CompletionItem[];
+  const items = await complete(text.indexOf("Mode. ->")+5);
+  assert.deepEqual(items.map(item=>item.label),["Large","Small"]);
+  assert.ok(items[0]!.sortText! < items[1]!.sortText!);
+  assert.ok((await complete(text.lastIndexOf("Mode.")+5)).some(item=>item.label==="fromValue"));
+});
