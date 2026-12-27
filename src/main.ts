@@ -619,8 +619,12 @@ function compilerArgumentsFromEnvironment(text: string | undefined): readonly st
 }
 
 async function startCompiler(): Promise<void> {
-  const createClient = (): CompilerClient => {
+  const createClient = (outside = false): CompilerClient => {
     const child = new CompilerClient({
+      // Outside checks own one short-lived graph. Collect sooner than the
+      // interactive worker, respecting an explicit compiler configuration.
+      ...(outside && !process.env.ABLA_COMPILER_COLLECT_GROWTH_MB
+        ? {environment: {ABLA_COMPILER_COLLECT_GROWTH_MB: "32"}} : {}),
       executable: compilerConfiguration.path,
       workspaceRoots,
       ...(compilerConfiguration.pathConfigured === true ? { absoluteOutsideWorkspace: true } : {}),
@@ -656,7 +660,7 @@ async function startCompiler(): Promise<void> {
     if (initialized === undefined) throw new Error("compiler analysis did not start");
     if (initialized.protocolVersion !== 1) throw new Error(`compiler analysis protocol ${initialized.protocolVersion} is unsupported`);
     const { entryPoints: _entry, ...settings } = initialize;
-    const outside = new OutsideChecks(createClient, {...settings, analysisMode: "graph-v2"}, file => {
+    const outside = new OutsideChecks(() => createClient(true), {...settings, analysisMode: "graph-v2"}, file => {
       const current = index.document(file.uri);
       if (compiler !== candidate || documents.get(file.uri)?.version !== file.version ||
           current?.version !== file.version || current.text !== file.text ||

@@ -400,11 +400,16 @@ export class CompilerClient {
 
   /** A request-scoped worker has no state to flush. Do not queue shutdown
    * behind the very request that timed out. */
-  terminate(): void {
+  terminate(): Promise<void> {
+    const child = this.#process;
+    // close follows exit and closure of inherited pipes, including those
+    // held by the analysis process behind the compiler launcher.
+    const closed = child ? new Promise<void>(resolve => child.once("close", () => resolve())) : Promise.resolve();
     this.#stopping = true;
     this.#process?.kill("SIGKILL");
     this.#process = undefined;
     this.#failAll(new Error("compiler analysis service stopped"));
+    return closed;
   }
 
   async stop(): Promise<void> {

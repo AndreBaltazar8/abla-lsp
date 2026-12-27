@@ -1347,7 +1347,7 @@ test("outside callers discard a late answer, retain unknowns and invalidate only
   assert.equal(published,2);
 });
 
-test("outside callers run newest first, two per quiet period, and stop on edit", async t => {
+test("outside callers run newest first, one per quiet period, and stop on edit", async t => {
   t.mock.timers.enable({apis:["setTimeout"]});
   const files = [1,2,3,4,5].map(i => ({uri:"file:///"+i+".ab",text:'import "b.ab"',version:1,
     symbols:[], diagnostics:[], occurrences:[], syntaxOnly:true}));
@@ -1364,13 +1364,13 @@ test("outside callers run newest first, two per quiet period, and stop on edit",
     new Map(files.map(file => [file.uri.slice(7),file])));
   t.mock.timers.tick(1000);
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(order,["/5.ab","/4.ab"]);
+  assert.deepEqual(order,["/5.ab"]);
   t.mock.timers.tick(1000);
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(order,["/5.ab","/4.ab","/3.ab","/2.ab"]);
+  assert.deepEqual(order,["/5.ab","/4.ab"]);
   checks.invalidate();
   t.mock.timers.tick(2000);
-  assert.equal(order.length,4);
+  assert.equal(order.length,2);
 });
 
 test("enum patterns rank unused cases first and exclude factories only in arms", {skip: !real}, async t => {
@@ -1388,4 +1388,74 @@ test("enum patterns rank unused cases first and exclude factories only in arms",
   assert.deepEqual(items.map(item=>item.label),["Large","Small"]);
   assert.ok(items[0]!.sortText! < items[1]!.sortText!);
   assert.ok((await complete(text.lastIndexOf("Mode.")+5)).some(item=>item.label==="fromValue"));
+});
+
+test("an edit cancels the real outside compiler and its Linux worker", {
+  skip: !real || process.platform !== "linux", timeout: 30000,
+}, async t => {
+  const f = await fixture();
+  const server = new Server();
+  t.after(async () => { await server.stop().catch(() => undefined); await fs.rm(f.root,{recursive:true,force:true}); });
+  const children = async (pid: number) => {
+    const list = await fs.readFile("/proc/"+pid+"/task/"+pid+"/children","utf8").catch(() => "");
+    return list.trim().split(/\s+/).filter(Boolean).map(Number);
+  };
+  const entry = server.child.pid!;
+  await server.start(f.root,{path:real!});
+  const [primary] = await children(entry);
+  assert.ok(primary);
+  const dependency = pathToFileURL(path.join(f.root,"dep.ab")).href;
+  for (const [file,text] of [["caller.ab",'import "dep.ab"\nfun main: int = value()\n'],["dep.ab","fun value(): int = 0\n"]] as const) {
+    await fs.writeFile(path.join(f.root,file), text);
+    server.notify("textDocument/didOpen", {textDocument:{uri:pathToFileURL(path.join(f.root,file)).href,text,version:1,languageId:"abla"}});
+  }
+  const until = Date.now()+15000;
+  while (Date.now()<until) {
+    const side = (await children(entry)).find(pid => pid !== primary);
+    const worker = side && (await children(side))[0];
+    if (!side || !worker) { await new Promise(resolve => setTimeout(resolve,10)); continue; }
+    // Wait until the worker has initialized, then interrupt the first analysis.
+    const stat = await fs.readFile("/proc/"+worker+"/stat","utf8").catch(() => "");
+    if (Number(stat.split(" ")[13] ?? 0)<3) { await new Promise(resolve => setTimeout(resolve,5)); continue; }
+    server.notify("textDocument/didChange",{textDocument:{uri:dependency,version:2},contentChanges:[{text:"fun value(): int = 1\n"}]});
+    for (let i=0;i<30;i++) {
+      await new Promise(resolve => setTimeout(resolve,20));
+      const listing = spawnSync("ps",["-p",side+","+worker,"-o","pid=,ppid=,stat=,comm="],{encoding:"utf8"});
+      if (listing.status===1 && !listing.stdout.trim()) {
+        assert.ok((await children(entry)).includes(primary));
+        return;
+      }
+    }
+    assert.fail("outside compiler still listed after edit: "+side+", "+worker);
+  }
+  assert.fail("outside compiler was never observed");
+});
+
+test("the next root waits for worker close and another idle second", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  let closed!: () => void;
+  const closing = new Promise<void>(resolve => { closed = resolve; });
+  let started = 0;
+  const checks = new OutsideChecks(() => ({
+    async start() { started++; return {compilerVersion:"test",protocolVersion:1,capabilities:[]}; },
+    async open() {}, terminate() { return closing; },
+    async analyze() { return {revision:"r",documents:[],complete:false}; },
+  }), {workspaceRoots:[],clientName:"test",clientVersion:"1"}, () => assert.fail(), assert.fail);
+  const files = [1,2].map(i => ({uri:"file:///"+i+".ab",text:'import "b.ab"',version:1,
+    symbols:[], diagnostics:[], occurrences:[], syntaxOnly:true}));
+  checks.schedule({revision:"r",analysisMode:"graph-v2",documents:files},
+    new Map(files.map(file => [file.uri.slice(7),file])));
+  const advance = async (ms:number) => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await advance(1000);
+  await advance(5000);
+  assert.equal(started,1);
+  closed();
+  await advance(0);
+  await advance(999);
+  assert.equal(started,1);
+  await advance(1);
+  assert.equal(started,2);
 });

@@ -3,7 +3,7 @@ import type { CompilerClient } from "./compiler-client.js";
 import type { CompilerDocumentParams, CompilerDocumentSnapshot, CompilerInitializeParams, CompilerWorkspaceSnapshot } from "./compiler-protocol.js";
 import { compilerUriKey } from "./encoding.js";
 
-type Worker = Pick<CompilerClient, "start" | "open" | "analyze" | "terminate">;
+type Worker = Pick<CompilerClient, "start" | "open" | "analyze"> & { terminate(): void | Promise<void> };
 
 // Other overlays also occur in a root's reply. Only follow actual import
 // edges, including through closed files, when recording its dependencies.
@@ -21,6 +21,7 @@ function dependencies(root: CompilerDocumentSnapshot, snapshot: CompilerWorkspac
 export class OutsideChecks {
   readonly #checked = new Map<string, Set<string>>();
   #epoch = 0;
+  #closing = Promise.resolve();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #worker: Worker | undefined;
 
@@ -37,14 +38,14 @@ export class OutsideChecks {
     this.#timer = undefined;
     const old = this.#worker;
     this.#worker = undefined;
-    old?.terminate();
+    if (old) this.#closing = Promise.resolve(old.terminate());
     for (const [root, keys] of this.#checked) {
       if (!uri || keys.has(compilerUriKey(uri))) this.#checked.delete(root);
     }
   }
 
-  // The overlay map is in edit/open order. A pause earns two checks;
-  // further batches wait another second and edits cancel the queue.
+  // The overlay map is in edit/open order. Run one root per worker;
+  // switching roots rebuilds the graph and can retain both heaps.
   schedule(snapshot: CompilerWorkspaceSnapshot, overlays: ReadonlyMap<string, CompilerDocumentParams>): void {
     if (snapshot.analysisMode !== "graph-v2" || this.#worker) return;
     this.#epoch++;
@@ -65,8 +66,10 @@ export class OutsideChecks {
       if (!queue.length) return;
       this.#timer = setTimeout(async () => {
         this.#timer = undefined;
-        const batch = queue.splice(0, 2);
-        await this.#refresh(overlays, batch);
+        await this.#closing;
+        if (epoch !== this.#epoch) return;
+        const root = queue.shift()!;
+        await this.#refresh(overlays, root);
         if (epoch === this.#epoch) next();
       }, 1000);
     };
@@ -74,7 +77,7 @@ export class OutsideChecks {
   }
 
   async #refresh(overlays: ReadonlyMap<string, CompilerDocumentParams>,
-                pending: readonly CompilerDocumentParams[]): Promise<void> {
+                root: CompilerDocumentParams): Promise<void> {
     const worker = this.#worker = this.create();
     try {
       await worker.start(this.options);
@@ -82,23 +85,22 @@ export class OutsideChecks {
         if (worker !== this.#worker) return;
         await worker.open(overlay);
       }
-      for (const root of pending) {
-        if (worker !== this.#worker) return;
-        const answer = await worker.analyze({roots: [fileURLToPath(root.uri)], fields: ["diagnostics", "symbols"]});
-        if (worker !== this.#worker) return;
-        const key = compilerUriKey(root.uri);
-        const file = answer.documents.find(d => compilerUriKey(d.uri) === key);
-        if (!file || file.version !== root.version || file.text !== root.text || file.syntaxOnly ||
-            file.diagnosticsAvailable === false || (!answer.complete && !file.diagnostics.length)) continue;
-        this.#checked.set(key, dependencies(file, answer));
-        this.publish(file);
-      }
+      if (worker !== this.#worker) return;
+      const answer = await worker.analyze({roots: [fileURLToPath(root.uri)], fields: ["diagnostics", "symbols"]});
+      if (worker !== this.#worker) return;
+      const key = compilerUriKey(root.uri);
+      const file = answer.documents.find(d => compilerUriKey(d.uri) === key);
+      if (!file || file.version !== root.version || file.text !== root.text || file.syntaxOnly ||
+          file.diagnosticsAvailable === false || (!answer.complete && !file.diagnostics.length)) return;
+      this.#checked.set(key, dependencies(file, answer));
+      this.publish(file);
     } catch (error) {
       if (worker === this.#worker) this.warn("Outside caller check failed: " + String(error));
     } finally {
       if (worker === this.#worker) {
         this.#worker = undefined;
-        worker.terminate();
+        this.#closing = Promise.resolve(worker.terminate());
+        await this.#closing;
       }
     }
   }
