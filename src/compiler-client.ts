@@ -1,3 +1,4 @@
+import { bindArgumentLabels } from "./argument-labels.js";
 import type { AblaSymbol } from "./model.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { analysisEnvironment, compilerVersionText } from "./compiler-environment.js";
@@ -182,7 +183,7 @@ export class CompilerClient {
     }
     const normalized = normalizeCompilerSnapshot(withoutDelta(snapshot), new Map([...this.#sources].map(([uri, source]) => [uri, source.map])));
     this.#remember(normalized, fields);
-    return normalized;
+    return bindArgumentLabels(normalized);
   }
 
   #remember(snapshot: CompilerWorkspaceSnapshot, fields: string): void {
@@ -217,7 +218,7 @@ export class CompilerClient {
     const merged: CompilerWorkspaceSnapshot = { ...changed, documents };
     this.#sourceRevision = merged.revision;
     this.#remember(merged, fields);
-    return merged;
+    return bindArgumentLabels(merged);
   }
 
   async ownership(params: CompilerOwnershipParams): Promise<CompilerOwnershipResult> {
@@ -395,7 +396,7 @@ export class CompilerClient {
     );
     return result.snapshot === undefined
       ? result
-      : { ...result, snapshot: normalizeCompilerSnapshot(result.snapshot) };
+      : { ...result, snapshot: bindArgumentLabels(normalizeCompilerSnapshot(result.snapshot)) };
   }
 
   /** A request-scoped worker has no state to flush. Do not queue shutdown

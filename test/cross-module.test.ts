@@ -102,13 +102,11 @@ async function labels(context: import("node:test").TestContext, lib: string, cal
 const method = "class Tile(val side: int) {\n    fun scale(factor: int = 2): int = factor * side\n}\n";
 const use = 'import "lib.ab"\nfun main: int = Tile(side = 3).scale(factor = 4)\n';
 
-test("a named caller outside the entry must never get a partial rename", {skip}, async context => {
-  const {renameAt} = await labels(context, method, use);
-  for (const needle of ["scale(factor", "val side"]) {
-    const response = await renameAt(needle, "changed");
-    assert.match(response.error?.message ?? "", /caller\.ab:2/);
-    assert.equal(response.result, undefined);
-  }
+test("label: a label the argument scanner cannot prove gives a location, never a partial edit", {skip}, async context => {
+  const {renameAt} = await labels(context, method, use.replace("factor =", "factor /* units */ ="));
+  const reply = await renameAt("scale(factor", "changed");
+  assert.match(reply.error?.message ?? "", /caller\.ab:2/);
+  assert.equal(reply.result, undefined);
 });
 
 test("a malformed unsaved caller blocks renaming a parameter", {skip}, async context => {
@@ -128,4 +126,63 @@ test("interface: refuse either side of a method family", {skip}, async context =
       assert.ok(result.error, JSON.stringify(result));
     }
   }
+});
+
+async function applyAndBuild(root: string, reply: import("./lsp-client.js").Reply, files: Record<string, string>) {
+  assert.equal(reply.error, undefined, JSON.stringify(reply));
+  const edits = (reply.result as import("vscode-languageserver/node").WorkspaceEdit).changes!;
+  for (const [file, text] of Object.entries(files)) {
+    const lines = text.split("\n");
+    for (const {range:{start,end}, newText} of [...(edits[pathToFileURL(path.join(root,file)).href] ?? [])]
+      .sort((a,b) => b.range.start.line-a.range.start.line || b.range.start.character-a.range.start.character)) {
+      assert.equal(start.line, end.line);
+      const old = lines[start.line]!;
+      lines[start.line] = old.slice(0,start.character) + newText + old.slice(end.character);
+    }
+    await fs.writeFile(path.join(root,file), lines.join("\n"));
+  }
+  const build = spawnSync(compiler!, ["--emit-llvm", "caller.ab"], {cwd:root, encoding:"utf8", stdio:["ignore","ignore","pipe"]});
+  assert.equal(build.status, 0, build.stderr);
+  return fs.readFile(path.join(root,"caller.ab"),"utf8");
+}
+
+test("a named caller outside the entry must never get a partial rename", {skip}, async context => {
+  const {root, renameAt} = await labels(context, method, use);
+  for (const needle of ["scale(factor", "val side"]) {
+    const reply = await renameAt(needle, "changed");
+    const result = await applyAndBuild(root, reply, {"lib.ab":method, "caller.ab":use});
+    assert.equal(result, use.replace(needle.endsWith("side") ? "side" : "factor", "changed"));
+    await fs.writeFile(path.join(root,"caller.ab"),use);
+    await fs.writeFile(path.join(root,"lib.ab"),method);
+  }
+});
+
+test("label: overloads, unrelated function, default and shadowed name in an unsaved overlay", {skip}, async context => {
+  const lib = "fun make(mark: int = 0): int = mark\nfun make(mark: string): string = mark\nfun other(mark: int): int = mark\n";
+  const caller = 'import "lib.ab"\nfun main: int {\n    val mark = 3\n    val v = make(mark = "s")\n    make(mark = mark) + other(mark = mark) + make()\n}\n';
+  const {root, renameAt} = await labels(context, lib, 'import "lib.ab"\nfun main: int = make(1)\n', caller);
+  const reply = await renameAt("make(mark", "changed");
+  const result = await applyAndBuild(root,reply,{"lib.ab":lib,"caller.ab":caller});
+  assert.equal(result, caller.replace("make(mark = mark)", "make(changed = mark)"));
+});
+
+test("closed: enum cases and members reached only from a side file", {skip}, async context => {
+  const lib = method + "enum Tone { Low, High }\n";
+  const caller = 'import "lib.ab"\nfun main: int = Tile(2).scale() + Tone.Low.value\n';
+  const {root, renameAt} = await labels(context,lib,caller);
+  for (const [needle, name] of [["Tone { Low","Low"],["fun scale","scale"]] as const) {
+    const reply = await renameAt(needle,"changed");
+    const result = await applyAndBuild(root,reply,{"lib.ab":lib,"caller.ab":caller});
+    assert.equal(result,caller.replace(name,"changed"));
+    await fs.writeFile(path.join(root,"caller.ab"),caller);
+    await fs.writeFile(path.join(root,"lib.ab"),lib);
+  }
+});
+
+test("parameter: rename inside a primary entry with named and positional arguments", {skip}, async context => {
+  const lib = method + "fun answer(): int = Tile(1).scale(factor = 3) + Tile(2).scale(4)\n";
+  const {root, renameAt} = await labels(context,lib,use);
+  const reply = await renameAt("scale(factor","changed");
+  await applyAndBuild(root,reply,{"lib.ab":lib,"caller.ab":use});
+  assert.equal(await fs.readFile(path.join(root,"lib.ab"),"utf8"),lib.replaceAll("factor","changed"));
 });
