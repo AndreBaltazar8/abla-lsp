@@ -1,3 +1,4 @@
+import { bindArgumentLabels } from "./argument-labels.js";
 import path from "node:path";
 import type { Position, TextEdit, WorkspaceEdit } from "vscode-languageserver/node";
 import type { AblaOccurrence, AblaSymbol, Analyzer, DocumentAnalysis } from "./model.js";
@@ -29,6 +30,12 @@ const validIdentifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export class WorkspaceIndex {
   readonly #analyzer: Analyzer;
+  #bound: readonly DocumentAnalysis[] | undefined;
+
+  #withLabels(): readonly DocumentAnalysis[] {
+    return this.#bound ??= bindArgumentLabels(this.documents().filter(d => d.authority === "compiler"));
+  }
+
   readonly #documents = new Map<string, DocumentAnalysis>();
 
   constructor(analyzer: Analyzer) {
@@ -42,10 +49,12 @@ export class WorkspaceIndex {
   }
 
   upsertAnalysis(analysis: DocumentAnalysis): void {
+    this.#bound = undefined;
     this.#documents.set(analysis.uri, analysis);
   }
 
   remove(uri: string): void {
+    this.#bound = undefined;
     this.#documents.delete(uri);
   }
 
@@ -106,6 +115,11 @@ export class WorkspaceIndex {
     const offset = new PositionMap(analysis.text).offset(position);
     const occurrence = identifierAt(analysis, offset);
     if (occurrence === undefined) return undefined;
+    if (analysis.authority === "compiler" && !occurrence.declarationId && /^\s*=(?!=)/u.test(analysis.text.slice(occurrence.range.end))) {
+      const bound = this.#withLabels().find(file => file.uri === uri);
+      const label = bound && identifierAt(bound, offset);
+      if (bound && label?.declarationId) return this.#resolveOccurrence(bound, label);
+    }
     return this.#resolveOccurrence(analysis, occurrence);
   }
 
@@ -114,7 +128,7 @@ export class WorkspaceIndex {
     const result = new Map<string, AblaOccurrence[]>();
     if (!this.#uniquelyResolvable(resolved.symbol)) return result;
     const canonical = resolved.analysis.authority === "compiler";
-    for (const analysis of this.#documents.values()) {
+    for (const analysis of canonical ? this.#withLabels() : this.#documents.values()) {
       const matches = analysis.occurrences.filter(
         (occurrence) =>
           canonical
@@ -136,7 +150,7 @@ export class WorkspaceIndex {
       this.symbolById(s.containerId)?.symbol.kind === "interface")) {
       return "Renaming an interface method or its parameters requires checking all implementations.";
     }
-    const file = this.documents().find(d => d.authority === "compiler" && component.has(d.uri) &&
+    const file = this.#withLabels().find(d => component.has(d.uri) &&
       d.occurrences.some(o => o.name === symbol.name && o.declarationId === undefined));
     if (!file) return undefined;
     const use = file.occurrences.find(o => o.name === symbol.name && !o.declarationId)!;

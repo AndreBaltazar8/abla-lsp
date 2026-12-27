@@ -1,3 +1,4 @@
+import { bindArgumentLabels } from "./argument-labels.js";
 import { fileURLToPath } from "node:url";
 import { CancellationTokenSource, LSPErrorCodes, ResponseError } from "vscode-languageserver/node";
 import type { CancellationToken, Location, TextEdit, WorkspaceEdit } from "vscode-languageserver/node";
@@ -94,7 +95,8 @@ export async function checkCallers(
     for (const [uri, text] of candidates) {
       current = uri;
       const side = await worker.analyze({roots: [fileURLToPath(uri)]}, signal);
-      const file = side.documents.find(d => d.uri === uri);
+      const bound = bindArgumentLabels(side.documents);
+      const file = bound.find(d => d.uri === uri);
       if (!side.complete || !file || file.syntaxOnly || file.occurrencesAvailable === false || file.text !== text ||
           file.diagnostics.some(d => d.severity !== "warning")) {
         const error = file?.diagnostics.find(d => d.severity !== "warning");
@@ -116,7 +118,7 @@ export async function checkCallers(
       }
       if (!edits.length) continue;
       // Validate the same declaration and its uses as one change in this entry.
-      const changes = side.documents.flatMap(d => {
+      const changes = bound.flatMap(d => {
         if (!d.occurrences.some(o => targets.some(t => t.symbol.id === o.declarationId))) return [];
         const offsets = new Utf8OffsetMap(d.text);
         return d.occurrences.flatMap(o => {

@@ -1,14 +1,14 @@
-import type { CompilerWorkspaceSnapshot } from "./compiler-protocol.js";
+import type { CompilerDocumentSnapshot } from "./compiler-protocol.js";
 import { callArgumentOffsets } from "./editor-features.js";
 import type { AblaOccurrence, AblaSymbol } from "./model.js";
 
 // An argument label has no id in graph-v2. Only attach one when the
 // compiler resolved the call (including overload selection) and the label
 // starts an argument of that exact call. Leave ambiguity for rename to refuse.
-export function bindArgumentLabels(snapshot: CompilerWorkspaceSnapshot): CompilerWorkspaceSnapshot {
-  if (!snapshot.documents.some(d => d.occurrences.length)) return snapshot;
+export function bindArgumentLabels<T extends Pick<CompilerDocumentSnapshot, "symbols" | "occurrences" | "text" | "syntaxOnly">>(files: readonly T[]): readonly T[] {
+  if (!files.some(d => d.occurrences.length)) return files;
   const members = new Map<string, Map<string, AblaSymbol | null>>();
-  for (const file of snapshot.documents) {
+  for (const file of files) {
     if (file.syntaxOnly) continue;
     for (const symbol of file.symbols) {
       if (!symbol.containerId || (symbol.kind !== "parameter" && symbol.kind !== "property")) continue;
@@ -17,7 +17,7 @@ export function bindArgumentLabels(snapshot: CompilerWorkspaceSnapshot): Compile
       names.set(symbol.name, names.has(symbol.name) ? null : symbol);
     }
   }
-  const documents = snapshot.documents.map(file => {
+  return files.map(file => {
     if (file.syntaxOnly || !file.occurrences.length) return file;
     const labels = new Map<number, AblaOccurrence>();
     for (const use of file.occurrences) {
@@ -40,5 +40,4 @@ export function bindArgumentLabels(snapshot: CompilerWorkspaceSnapshot): Compile
       return declarationId ? { ...use, declarationId } : use;
     }) };
   });
-  return { ...snapshot, documents };
 }
