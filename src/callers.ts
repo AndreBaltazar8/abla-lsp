@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { CancellationTokenSource, LSPErrorCodes, ResponseError } from "vscode-languageserver/node";
 import type { CancellationToken, Location, TextEdit, WorkspaceEdit } from "vscode-languageserver/node";
 import type { CompilerClient } from "./compiler-client.js";
 import type { CompilerDocumentParams, CompilerWorkspaceSnapshot } from "./compiler-protocol.js";
@@ -12,6 +13,33 @@ export interface Callers {
   locations: Location[];
   changes: Record<string, TextEdit[]>;
   problem?: string;
+}
+
+/** Only the live service owns the graph. The isolated caller check can run
+ * beside it, and either refusal must discard the entire edit. */
+export async function validateRename<T>(
+  token: CancellationToken,
+  side: (token: CancellationToken) => Promise<T>,
+  live: (signal: AbortSignal) => Promise<void>,
+): Promise<T> {
+  const callers = new CancellationTokenSource();
+  const controller = new AbortController();
+  const cancel = () => {
+    callers.cancel();
+    controller.abort(new ResponseError(LSPErrorCodes.RequestCancelled, "cancelled"));
+  };
+  const listener = token.onCancellationRequested(cancel);
+  try {
+    if (token.isCancellationRequested) cancel();
+    controller.signal.throwIfAborted();
+    const [changes] = await Promise.all([side(callers.token), live(controller.signal)]);
+    controller.signal.throwIfAborted();
+    return changes;
+  } finally {
+    cancel();
+    listener.dispose();
+    callers.dispose();
+  }
 }
 
 export function mergeCallerEdits(edit: WorkspaceEdit, changes: Record<string, TextEdit[]>): WorkspaceEdit {

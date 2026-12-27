@@ -1,4 +1,5 @@
-import {checkCallers, mergeCallerEdits} from "../src/callers.js";
+import {checkCallers, mergeCallerEdits, validateRename} from "../src/callers.js";
+import { CancellationTokenSource } from "vscode-languageserver/node";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { promises as fs } from "node:fs";
@@ -906,6 +907,27 @@ test("owned callers outside the entry graph are named or included in references 
   const edit = await rename();
   assert.equal(edit.error, undefined);
   assert.equal((edit.result as {changes:Record<string, TextEdit[]>}).changes[testUri]?.length, 2);
+});
+
+test("rename runs both checks and cancels the other on either refusal", async () => {
+  for (const fail of ["live", "closed"]) {
+    const source = new CancellationTokenSource();
+    const started: string[] = [];
+    let cancelled = "";
+    const check = validateRename(source.token, async token => {
+      started.push("closed");
+      if (fail === "closed") throw Error(fail);
+      await new Promise<void>(resolve => token.onCancellationRequested(() => { cancelled = "closed"; resolve(); }));
+    }, async signal => {
+      started.push("live");
+      if (fail === "live") throw Error(fail);
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => { cancelled = "live"; resolve(); }));
+    });
+    assert.deepEqual(started, ["closed", "live"]);
+    await assert.rejects(check, new RegExp(fail));
+    assert.equal(cancelled, fail === "live" ? "closed" : "live");
+    source.dispose();
+  }
 });
 
 test("prepare checks the candidate count without creating a compiler", async t => {

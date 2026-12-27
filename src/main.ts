@@ -112,7 +112,7 @@ import {
   applyStagedRecipe,
   type StagedRefactorOperation,
 } from "./staged-refactors.js";
-import { checkCallers, mergeCallerEdits, type CallerTarget, type Callers } from "./callers.js";
+import { checkCallers, mergeCallerEdits, validateRename, type CallerTarget, type Callers } from "./callers.js";
 import { resolveExecutable } from "./executable-path.js";
 import { importSegments, indexWorkspace } from "./workspace.js";
 
@@ -856,7 +856,7 @@ async function assertOwnedEdit(uri: string, created: boolean): Promise<void> {
   throw new ResponseError(ErrorCodes.InvalidRequest, "semantic edit follows a symlink outside the workspace");
 }
 
-async function validateCompilerEdit(edit: WorkspaceEdit): Promise<void> {
+async function validateCompilerEdit(edit: WorkspaceEdit, signal?: AbortSignal): Promise<void> {
   const active = compiler;
   const workspace = compilerWorkspace;
   const generation = workspace?.generation;
@@ -925,7 +925,7 @@ async function validateCompilerEdit(edit: WorkspaceEdit): Promise<void> {
     }),
     documents: [],
     invariants: ["no-new-errors", "preserve-unedited-symbols"],
-  });
+  }, signal);
   if (workspace !== compilerWorkspace || generation !== workspace?.generation) throw new ResponseError(LSPErrorCodes.ContentModified, "document changed while validating the edit");
   if (!validated.valid) {
     throw new ResponseError(
@@ -1151,7 +1151,7 @@ async function verifyCoverage(targets: CallerTarget[], editing: boolean, token?:
   return found;
 }
 
-async function checkRename(source: WorkspaceIndex, requests: readonly RenameRequest[], token?: CancellationToken) {
+async function renameTargets(source: WorkspaceIndex, requests: readonly RenameRequest[], token?: CancellationToken) {
   const targets: CallerTarget[] = [];
   for (const {uri, position, newName} of requests) {
     const resolved = source.resolve(uri, position);
@@ -1164,7 +1164,11 @@ async function checkRename(source: WorkspaceIndex, requests: readonly RenameRequ
     }
     targets.push({symbol: resolved.symbol, newName});
   }
-  return (await verifyCoverage(targets, true, token)).changes;
+  return targets;
+}
+
+async function checkRename(source: WorkspaceIndex, requests: readonly RenameRequest[], token?: CancellationToken) {
+  return (await verifyCoverage(await renameTargets(source, requests, token), true, token)).changes;
 }
 
 connection.onReferences(async (params: ReferenceParams, token): Promise<Location[]> => {
@@ -2321,14 +2325,20 @@ connection.onPrepareRename(async (params: TextDocumentPositionParams, token): Pr
 
 connection.onRenameRequest(async (params: RenameParams, token): Promise<WorkspaceEdit> => {
   await ensureCompilerFacts(params.textDocument.uri, true);
-  const changes = await checkRename(index, [{uri:params.textDocument.uri, position:params.position, newName:params.newName}], token);
+  const workspace = compilerWorkspace;
+  const generation = workspace?.generation;
+  const targets = await renameTargets(index, [{uri:params.textDocument.uri, position:params.position, newName:params.newName}], token);
   const result = index.rename({
     uri: params.textDocument.uri,
     position: params.position,
     newName: params.newName,
   });
   if (!result.ok) throw new ResponseError(ErrorCodes.InvalidRequest, result.reason);
-  await validateCompilerEdit(result.edit);
+  const changes = await validateRename(token,
+    async cancel => (await verifyCoverage(targets, true, cancel)).changes,
+    signal => validateCompilerEdit(result.edit, signal));
+  if (workspace !== compilerWorkspace || generation !== workspace?.generation)
+    throw new ResponseError(LSPErrorCodes.ContentModified, "document changed during rename");
   return mergeCallerEdits(result.edit, changes);
 });
 
