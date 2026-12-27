@@ -175,6 +175,8 @@ export interface CompilerValidateEditParams {
   readonly baseRevision: string;
   readonly edits: readonly CompilerTextEdit[];
   readonly createdDocuments?: readonly CompilerCreatedDocument[];
+  /** Restrict the returned snapshot only. Validation still checks the entire graph. */
+  readonly documents?: readonly string[];
   readonly invariants: readonly string[];
 }
 

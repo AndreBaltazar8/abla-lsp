@@ -50,7 +50,13 @@ for(const mode of ['ignore','graph-no-queries','graph'])test(`LSP compiler negot
   assert.ok(before.filter(m=>m.method==='analyze').every(m=>Array.isArray(m.params.fields)),'navigation forced an occurrence dump');
  }else assert.ok(!before.some(m=>m.method.startsWith('query/')));
  const rename=await server.request('textDocument/rename',{textDocument:{uri:f.uri},position:{line:1,character:5},newName:'renamed'});assert.equal(rename.error,undefined,JSON.stringify(rename.error));
- if(mode==='graph')assert.ok((await trace(log)).some(m=>m.method==='analyze'&&m.params.fields===undefined),'rename did not fetch complete occurrences');
+ if(mode==='graph') {
+  const requests = await trace(log);
+  assert.ok(requests.some(m=>m.method==='analyze'&&m.params.fields===undefined),'rename did not fetch complete occurrences');
+  const validate = requests.find(m => m.method === 'refactor/validate');
+  assert.deepEqual(validate?.params.documents, [], 'rename only needs the validation verdict');
+  assert.deepEqual(validate?.params.invariants, ['no-new-errors', 'preserve-unedited-symbols']);
+ }
  if(mode==='graph'){
   const pending='// café 😀\nval waiting = #42\nfun main: int = waiting\n';await fs.writeFile(f.file,pending);
   server.notify('textDocument/didChange',{textDocument:{uri:f.uri,version:2},contentChanges:[{text:pending}]});

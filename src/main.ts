@@ -923,6 +923,7 @@ async function validateCompilerEdit(edit: WorkspaceEdit): Promise<void> {
     ...(createdUris.size === 0 ? {} : {
       createdDocuments: [...createdUris].map((uri) => ({ uri, text: "" })),
     }),
+    documents: [],
     invariants: ["no-new-errors", "preserve-unedited-symbols"],
   });
   if (workspace !== compilerWorkspace || generation !== workspace?.generation) throw new ResponseError(LSPErrorCodes.ContentModified, "document changed while validating the edit");

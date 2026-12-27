@@ -87,6 +87,7 @@ export async function checkCallers(
         });
       });
       const validated = await worker.validate({baseRevision: side.revision, edits: changes,
+        documents: [],
         invariants: ["no-new-errors", "preserve-unedited-symbols"]}, signal);
       if (!validated.valid) throw Error(validated.reason ?? "the compiler rejected this rename");
       result.changes[uri] = edits;
