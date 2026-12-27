@@ -255,3 +255,47 @@ for (const scope of ["stdlib", "sibling"] as const) test(`add all missing import
   assert.equal(await fs.readFile(file, "utf8"), text, "requesting an edit must not change the file on disk");
   await request("shutdown", null);
 });
+
+for (const [body, span, replacement, extra] of [
+  ['println("hi".)', ".", "", ""],
+  ['val count: int = "3"', '"3"', "", ""],
+  ['let count = 3', "let", "val count = 3", ""],
+  ['println("hi".length)', "length", 'println("hi".size)', ""],
+  ['println("hi".szie)', "szie", 'println("hi".size)', ""],
+  ['val xs = [1]\n    xs.push(2)', "push", 'val xs = [1]\n    xs.append(2)', ""],
+  ['println("hi".slice(0 1))', "1", 'println("hi".slice(0, 1))', ""],
+  ['println("hi".toUpperCase())', "toUpperCase", 'println("hi".uppercase())', ''],
+  ['val n = 1\n    n = 2', "n", 'var n = 1\n    n = 2', ""],
+  ['println(welcome())', "welcome", 'println(welcome())', 'import "welcome.ab"'],
+  ['val x = true\n    val y = 1\n    if (y) return', "y", "", ""],
+] as const) {
+  test("diagnostic and edit for " + body, {skip: !compiler || !process.env.ABLA_COMPILER_GRAPH, timeout: 60_000}, async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-action-"));
+    t.after(() => fs.rm(root, {recursive:true, force:true}));
+    const file = path.join(root, "main.ab");
+    const uri = pathToFileURL(file).href;
+    const text = 'import "abla/io"\n\nfun main {\n    ' + body + '\n}\n';
+    await fs.writeFile(path.join(root, "abla.toml"), 'name = "example"\nentry = "main.ab"\n');
+    await fs.writeFile(file, text);
+    const extraDoc = {uri:pathToFileURL(path.join(root,"welcome.ab")).href, text:'fun welcome(): string = "hello"\n'};
+    const {request, notifications} = await connect(t, root, uri, text, extra ? extraDoc : undefined);
+    const doc = TextDocument.create(uri, "abla", 1, text);
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const publications = notifications.filter(n => n.method === "textDocument/publishDiagnostics")
+        .map(n => n.params as import("vscode-languageserver/node").PublishDiagnosticsParams);
+      const diagnostic = publications.reverse().find(p => p.uri === uri)?.diagnostics.find(d => d.source === "ablac" && d.code?.toString().startsWith("E_"));
+      if (!diagnostic) { await new Promise(resolve => setTimeout(resolve, 125)); continue; }
+      assert.equal(doc.getText(diagnostic.range), span, JSON.stringify(diagnostic.message));
+      const response = await request("textDocument/codeAction", {textDocument:{uri}, range:diagnostic.range,
+        context:{diagnostics:[diagnostic],only:["quickfix"]}});
+      const actions = response.result as CodeAction[];
+      if (replacement) {
+        const results = actions.map(a => TextDocument.applyEdits(doc, a.edit?.changes?.[uri] ?? []));
+        assert(results.some(result => result.includes(replacement) && result.includes(extra)), JSON.stringify({diagnostic, results}));
+      } else assert.deepEqual(actions, []);
+      await request("shutdown", null);
+      return;
+    }
+    assert.fail(JSON.stringify(notifications));
+  });
+}

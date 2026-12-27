@@ -8,7 +8,7 @@ export interface Reply { id?: number; method?: string; result?: unknown; error?:
 
 export type Context = { after(callback: () => unknown): void };
 export interface Notification { method: string; params?: unknown }
-export async function connect(context: Context, root: string, uri: string, text: string): Promise<{ notify: (method: string, params: unknown) => void; request: (method: string, params: unknown) => Promise<Reply>; notifications: Notification[] }> {
+export async function connect(context: Context, root: string, uri: string, text: string, other?: {uri:string, text:string}): Promise<{ notify: (method: string, params: unknown) => void; request: (method: string, params: unknown) => Promise<Reply>; notifications: Notification[] }> {
   const child = spawn(process.execPath, ["dist/src/main.js", "--stdio"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ABLA_COMPILER: compiler as string } });
   context.after(() => child.kill());
   let buffer = Buffer.alloc(0);
@@ -42,6 +42,7 @@ export async function connect(context: Context, root: string, uri: string, text:
   });
   await request("initialize", { processId: process.pid, rootUri: pathToFileURL(root).href, capabilities: {} });
   send({ method: "initialized", params: {} });
+  if (other) send({ method: "textDocument/didOpen", params: { textDocument: { ...other, languageId: "abla", version: 1 } } });
   send({ method: "textDocument/didOpen", params: { textDocument: { uri, languageId: "abla", version: 1, text } } });
   return { request, notifications, notify: (method, params) => send({method, params}) };
 }

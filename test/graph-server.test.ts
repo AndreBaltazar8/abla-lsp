@@ -940,7 +940,7 @@ test("prepare checks the candidate count without creating a compiler", async t =
     () => { launches++; throw Error("unexpected worker"); }, undefined, true);
   assert.equal((await check()).problem, undefined);
   for (let i=0; i<5; i++) await fs.writeFile(path.join(f.root, i+".ab"), f.text);
-  assert.match((await check()).problem ?? "", /6 possible callers/);
+  assert.match((await check()).problem ?? "", /6 possible callers.*5-file limit/);
   assert.equal(launches, 0);
 });
 
@@ -1199,3 +1199,54 @@ test("package alias completion follows resolved provider edges and exports", {
   assert.equal(reply.error, undefined);
   assert.deepEqual((reply.result as CompletionItem[]).map(item => item.label).sort(), ["Step", "ticks"]);
 });
+
+for (const mode of ["slow", "superseded", "die", "fail", "cancel", "stall"]) {
+  test("pending diagnostics with a fake compiler: " + mode, {timeout:20_000}, async t => {
+    const f = await fixture();
+    const log = path.join(f.root, "trace");
+    // Shorten the stall timer only in the test server. Log expiry to distinguish
+    // a real fallback from a late clear after a failed or cancelled request.
+    const preload = `
+      const timer = globalThis.setTimeout;
+      globalThis.setTimeout = (fn, delay, ...args) => delay === 5000
+        ? timer(() => { process.stderr.write("stall cap fired\\n"); fn(...args); }, 1200)
+        : timer(fn, delay, ...args);
+    `;
+    const server = new Server([path.resolve("test/fixtures/fake-graph-ablac.mjs"), "diagnostic-delay", log],
+      mode === "slow" || mode === "superseded" ? {} :
+        {NODE_OPTIONS:"--import=data:text/javascript," + encodeURIComponent(preload)});
+    t.after(async () => { await server.stop().catch(() => undefined); await fs.rm(f.root, {recursive:true, force:true}); });
+    await server.start(f.root, {path:process.execPath});
+    const {uri} = f;
+    type Push = {uri:string; version:number; diagnostics:{message:string}[]};
+    const publication = (m:Message) => m.method === "textDocument/publishDiagnostics" ? m.params as Push : undefined;
+    const wait = (v:number, error:boolean) => server.wait(m => {
+      const p = publication(m);
+      return p?.uri === uri && p.version === v && (error ? p.diagnostics[0]?.message === "version " + v : !p.diagnostics.length);
+    });
+    server.notify("textDocument/didOpen", {textDocument:{uri,languageId:"abla",version:1,text:f.text}});
+    await wait(1,true);
+    const edit = (version:number, previous:string, next:string) => server.notify("textDocument/didChange", {
+      textDocument:{uri,version}, contentChanges:[{range:{start:{line:3,character:0},end:{line:3,character:previous.length}},text:next}],
+    });
+    edit(2, "", mode === "superseded" ? "// slow" : "// " + mode);
+    if (mode === "slow" || mode === "superseded") {
+      if (mode === "superseded") {
+        // Wait until the old request is actually in flight.
+        await server.wait(m => m.method === "window/logMessage" &&
+          (m.params as {message:string}).message.includes("delaying version 2"));
+        edit(3, "// slow", "// next");
+        await wait(3,true);
+      } else {
+        await wait(2,true);
+        edit(3, "// slow", "// fixed");
+        await wait(3,false);
+      }
+      assert(!server.messages.map(publication).some(p => p?.uri === uri && p.version === 2 &&
+          (mode === "superseded" || !p.diagnostics.length)));
+    } else {
+      await wait(2,false);
+      assert.equal(server.stderr.includes("stall cap fired"), mode === "stall");
+    }
+  });
+}

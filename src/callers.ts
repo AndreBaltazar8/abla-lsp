@@ -81,7 +81,10 @@ export async function checkCallers(
     }
     if (!candidates.size) return result;
     current = candidates.keys().next().value!;
-    if (candidates.size > 5) throw Error(`${candidates.size} possible callers outside the graph (limit 5)`);
+    if (candidates.size > 5) {
+      result.problem = `${candidates.size} possible callers in other files exceed the 5-file limit. References may be incomplete, so rename is unavailable.`;
+      return result;
+    }
     if (prepareOnly) return result;
     signal.throwIfAborted();
     worker = create();
