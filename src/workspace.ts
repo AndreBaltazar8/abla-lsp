@@ -1,3 +1,4 @@
+import { mayMention } from "./source.js";
 import { promises as fs } from "node:fs";
 import type { Dirent } from "node:fs";
 import path from "node:path";
@@ -119,7 +120,7 @@ export async function projectCandidates(
     ? new RegExp(String.raw`(?:[(,]|\*/|//[^\n]*\n)\s*${word.source}\s*(?:=(?!=)|/[/*])`)
     : word;
   const check = (uri: string, text: string) => {
-    if (covered.get(compilerUriKey(uri)) !== text && label.test(text)) {
+    if (covered.get(compilerUriKey(uri)) !== text && label.test(text) && mayMention(text, symbol.name)) {
       candidates.set(uri, text);
     }
   };

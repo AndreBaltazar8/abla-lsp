@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { WorkspaceIndex } from "../src/index.js";
 import { PositionMap } from "../src/positions.js";
-import { codeAtCursor, SyntaxAnalyzer } from "../src/source.js";
+import { codeAtCursor, mayMention, SyntaxAnalyzer } from "../src/source.js";
 
 test("syntax analysis publishes top-level and member symbols", () => {
   const source = `import "abla/http"
@@ -483,4 +483,11 @@ test("compiler-backed import aliases explain that rename is unsupported", () => 
   const rename = (character:number) => index.rename({uri,position:{line:0,character},newName:"labels"});
   assert.deepEqual(rename(19),{ok:false,reason:"Renaming import aliases is not supported. Change the alias and its uses in this file."});
   assert.deepEqual(rename(1),{ok:false,reason:"The compiler did not identify a unique declaration to rename here."});
+});
+
+test("caller filtering keeps template identifiers and unknown syntax", () => {
+  for (const text of ['// dark', '/* dark */', '"a dark room"', '"dark ${other}"', '"${f("dark")}"', 'darker()'])
+    assert.equal(mayMention(text,"dark"),false,text);
+  for (const text of ['x.dark()', '"$dark"', '"${x.dark()}"', '"${f("$dark")}"', '$html { dark }', '"dark', '/* dark', 'x( { // dark'])
+    assert.equal(mayMention(text,"dark"),true,text);
 });

@@ -59,7 +59,7 @@ function opaqueEnd(text: string, start: number): number | undefined {
 
 // Treat a whole string as one token, including quotes inside its interpolations.
 // An unfinished literal at the cursor consumes the rest of the scanned prefix.
-function literalEnd(text: string, start: number): number | "code" | "text" {
+function literalEnd(text: string, start: number, mention?: (identifier?: string) => void): number | "code" | "text" {
   const close: string[] = [];
   let i = start;
   while (i < text.length) {
@@ -71,15 +71,23 @@ function literalEnd(text: string, start: number): number | "code" | "text" {
       if (ch === "\\") i++;
       else if (ch === "$" && text[i] === "{") { i++; close.push("}"); }
       else if (ch === "$" && identifierStart.test(text[i] ?? "")) {
+        const begin = i;
         while (identifierPart.test(text[i] ?? "")) i++;
+        mention?.(text.slice(begin, i));
         if (i === text.length) return "code";
       }
+    } else if (mention && identifierStart.test(ch)) {
+      const begin = i - 1;
+      while (identifierPart.test(text[i] ?? "")) i++;
+      mention(text.slice(begin, i));
     } else if (ch === '"' && text.startsWith('""', i)) {
+      mention?.();
       const stop = text.indexOf('"""', i + 2);
       if (stop < 0) return "text";
       i = stop + 3;
     } else if (ch === '"') close.push(ch);
     else if (ch === "'" || ch === "$") {
+      mention?.();
       i = opaqueEnd(text, i - 1) ?? i;
       if (i < 0) return "code";
     }
@@ -450,4 +458,21 @@ export function argumentsEndAt(text: string, start: number, end: number): boolea
   const {tokens} = scan(text.slice(start,end));
   return tokens[0]?.text === "(" &&
     tokens.find(t => t.text === ")" && t.groupDepth === 0)?.end === end - start;
+}
+
+/** A negative answer must prove the word occurs only in trivia or literal
+ * text. Keep opaque providers, uncertain literals and malformed files. */
+export function mayMention(text: string, name: string): boolean {
+  const {tokens, diagnostics} = scan(text);
+  if (diagnostics.length) return true;
+  for (const token of tokens) {
+    if (token.kind === "identifier" && token.text === name) return true;
+    if (token.kind !== "string" || !token.text.includes(name)) continue;
+    if (!token.text.startsWith('"') || token.text.startsWith('"""')) return true;
+    if (!token.text.includes("$")) continue;
+    let possible = false;
+    const end = literalEnd(text, token.start, word => { if (!word || word === name) possible = true; });
+    if (possible || end !== token.end) return true;
+  }
+  return false;
 }

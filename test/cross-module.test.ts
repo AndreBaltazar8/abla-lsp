@@ -194,3 +194,13 @@ test("parameter: rename inside a primary entry with named and positional argumen
   await applyAndBuild(root,reply,{"lib.ab":lib,"caller.ab":use});
   assert.equal(await fs.readFile(path.join(root,"lib.ab"),"utf8"),lib.replaceAll("factor","changed"));
 });
+
+test("comment and string mentions do not exhaust the caller limit", {skip}, async context => {
+  const {root, renameAt} = await labels(context, method, use);
+  for (let n=0; n<6; n++) await fs.writeFile(path.join(root,"other"+n+".ab"),
+    'fun note(): string = "scale" // scale(x)\n');
+  const reply = await renameAt("fun scale","multiply");
+  const result = await applyAndBuild(root, reply, {"lib.ab":method,"caller.ab":use});
+  assert.equal(result,use.replace("scale","multiply"));
+  assert.equal(Object.keys((reply.result as import("vscode-languageserver/node").WorkspaceEdit).changes!).length,2);
+});
