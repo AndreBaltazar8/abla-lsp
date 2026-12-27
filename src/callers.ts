@@ -68,7 +68,12 @@ export async function checkCallers(
   let current = "";
   try {
     if (token?.isCancellationRequested) controller.abort();
-    const covered = new Map(snapshot.documents.filter(d => !d.syntaxOnly).map(d => [compilerUriKey(d.uri), d.text]));
+    // A references query already covers the typed graph even if its compact
+    // response omits occurrences. An edit needs complete, clean evidence.
+    const editing = targets.some(t => t.newName !== undefined);
+    const covered = new Map(snapshot.documents.filter(d => !d.syntaxOnly &&
+      (!editing || (d.occurrencesAvailable !== false && !d.diagnostics.some(e => e.severity !== "warning"))))
+      .map(d => [compilerUriKey(d.uri), d.text]));
     const overlays = new Map(open.map(d => [d.uri, d.text]));
     const candidates = new Map<string, string>();
     for (const {symbol} of targets) {
@@ -89,14 +94,16 @@ export async function checkCallers(
       const file = side.documents.find(d => d.uri === uri);
       if (!side.complete || !file || file.syntaxOnly || file.occurrencesAvailable === false || file.text !== text ||
           file.diagnostics.some(d => d.severity !== "warning")) {
-        result.problem ??= `Cannot check ${uri}. The program is incomplete or invalid.`;
+        const error = file?.diagnostics.find(d => d.severity !== "warning");
+        const line = error ? ":" + (new PositionMap(text).position(error.range.start).line + 1) : "";
+        result.problem ??= `Cannot check ${uri}${line}. The program is incomplete or invalid.`;
         continue;
       }
       const positions = new PositionMap(text);
       const edits: TextEdit[] = [];
       for (const occurrence of file.occurrences) {
         if (!occurrence.declarationId && targets.some(t => t.symbol.name === occurrence.name)) {
-          result.problem ??= `Cannot check ${uri}. Unresolved use of '${occurrence.name}'.`;
+          result.problem ??= `Cannot check ${uri}:${positions.position(occurrence.range.start).line + 1}. Unresolved use of '${occurrence.name}'.`;
         }
         const target = targets.find(t => t.symbol.id === occurrence.declarationId);
         if (!target) continue;

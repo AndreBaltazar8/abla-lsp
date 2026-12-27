@@ -128,12 +128,22 @@ export class WorkspaceIndex {
 
   unresolvedReference(symbol: AblaSymbol): string | undefined {
     const component = this.#componentUris(symbol.uri);
+    const method = symbol.kind === "parameter" && symbol.containerId ? this.symbolById(symbol.containerId)?.symbol : symbol;
+    // The protocol does not identify a complete implementation family.
+    // Changing only one spelling could invalidate calls through the interface.
+    if (method?.kind === "function" && method.containerId && this.symbols().some(s =>
+      s.kind === "function" && s.name === method.name && s.containerId && component.has(s.uri) &&
+      this.symbolById(s.containerId)?.symbol.kind === "interface")) {
+      return "Renaming an interface method or its parameters requires checking all implementations.";
+    }
     const file = this.documents().find(d => d.authority === "compiler" && component.has(d.uri) &&
       d.occurrences.some(o => o.name === symbol.name && o.declarationId === undefined));
     if (!file) return undefined;
+    const use = file.occurrences.find(o => o.name === symbol.name && !o.declarationId)!;
+    const line = new PositionMap(file.text).position(use.range.start).line + 1;
     const owner = symbol.containerId && this.symbolById(symbol.containerId)?.symbol;
     const note = owner && owner.kind === "interface" ? " Renaming an interface method and its implementations together is unsupported." : "";
-    return `Cannot resolve every use of '${symbol.name}' in ${file.uri}.${note}`;
+    return `Cannot resolve every use of '${symbol.name}' in ${file.uri}:${line}.${note}`;
   }
 
   prepareRename(uri: string, position: Position): ResolvedSymbol | undefined {

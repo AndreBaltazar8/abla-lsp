@@ -105,15 +105,21 @@ export async function projectCandidates(
   overlays: ReadonlyMap<string, string>, signal: AbortSignal,
 ): Promise<Map<string, string>> {
   const candidates = new Map<string, string>();
-  if (!ownedSource(symbol.uri, roots) || (!symbol.topLevel && ["variable", "parameter", "value"].includes(symbol.kind))) return candidates;
+  if (!ownedSource(symbol.uri, roots) || (!symbol.topLevel && ["variable", "value"].includes(symbol.kind))) return candidates;
   const scope = await compilerScope(symbol.uri, roots, undefined, undefined);
   const root = roots.filter(r => ownedSource(symbol.uri, [r])).sort((a,b) => b.length - a.length)[0];
   if (!root || !scope) return candidates;
   const project = scope.endsWith(".ab") || !ownedSource(symbol.uri, [scope]) ||
     !ownedSource(pathToFileURL(scope).href, [root]) ? root : scope;
   const word = new RegExp("\\b" + symbol.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b");
+  // A parameter is local except at a named call. Keep comments as possible
+  // trivia on either side. Fields also have ordinary reads, so keep the full
+  // word search for them, including constructor labels.
+  const label = symbol.kind === "parameter"
+    ? new RegExp(String.raw`(?:[(,]|\*/|//[^\n]*\n)\s*${word.source}\s*(?:=(?!=)|/[/*])`)
+    : word;
   const check = (uri: string, text: string) => {
-    if (covered.get(compilerUriKey(uri)) !== text && word.test(text)) {
+    if (covered.get(compilerUriKey(uri)) !== text && label.test(text)) {
       candidates.set(uri, text);
     }
   };

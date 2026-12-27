@@ -74,3 +74,58 @@ test("willRenameFiles rewrites the imports of every importer", { skip, timeout: 
   const byFile = Object.fromEntries(Object.entries(changes).map(([file, edits]) => [path.basename(new URL(file).pathname), edits.map((edit) => edit.newText)]));
   assert.deepEqual(byFile, { "main.ab": ["core/lib2.ab"], "plain.ab": ["core/lib2.ab"] });
 });
+
+async function labels(context: import("node:test").TestContext, lib: string, caller: string, overlay?: string) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "abla-label-"));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, "abla.toml"), 'name = "labels"\nentry = "lib.ab"\n');
+  await fs.writeFile(path.join(root, "lib.ab"), lib);
+  await fs.writeFile(path.join(root, "caller.ab"), caller);
+  const uri = pathToFileURL(path.join(root, "lib.ab")).href;
+  const {request, notify} = await connect(context, root, uri, lib);
+  if (overlay !== undefined) notify("textDocument/didOpen", {textDocument:{
+    uri: pathToFileURL(path.join(root, "caller.ab")).href, languageId:"abla", version:1, text:overlay,
+  }});
+  const renameAt = async (needle: string, newName: string) => {
+    const prefix = lib.slice(0, lib.indexOf(needle) + needle.length - 1).split("\n");
+    const position = {line:prefix.length - 1, character:prefix.at(-1)!.length};
+    for (let i = 0; i < 80; ++i) {
+      const hover = await request("textDocument/hover", {textDocument:{uri}, position});
+      if (JSON.stringify(hover.result ?? "").includes("**compiler**")) break;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    return request("textDocument/rename", {textDocument:{uri}, position, newName});
+  };
+  return {root, renameAt};
+}
+
+const method = "class Tile(val side: int) {\n    fun scale(factor: int = 2): int = factor * side\n}\n";
+const use = 'import "lib.ab"\nfun main: int = Tile(side = 3).scale(factor = 4)\n';
+
+test("a named caller outside the entry must never get a partial rename", {skip}, async context => {
+  const {renameAt} = await labels(context, method, use);
+  for (const needle of ["scale(factor", "val side"]) {
+    const response = await renameAt(needle, "changed");
+    assert.match(response.error?.message ?? "", /caller\.ab:2/);
+    assert.equal(response.result, undefined);
+  }
+});
+
+test("a malformed unsaved caller blocks renaming a parameter", {skip}, async context => {
+  const {renameAt} = await labels(context, method, use.replace("factor = 4", ""), use.replace("4)", "4"));
+  const response = await renameAt("scale(factor", "changed");
+  assert.ok(response.error?.message.includes("caller.ab"), JSON.stringify(response));
+  assert.equal(response.result, undefined);
+});
+
+test("interface: refuse either side of a method family", {skip}, async context => {
+  const lib = "interface Shape { fun scale(factor: int): int }\n" +
+    "class Tile(val side: int) : Shape { fun scale(factor: int): int = factor * side }\n";
+  const {renameAt} = await labels(context, lib, use);
+  for (const prefix of ["interface Shape { fun scale", "class Tile(val side: int) : Shape { fun scale"]) {
+    for (const suffix of ["", "(factor"]) {
+      const result = await renameAt(prefix + suffix, "changed");
+      assert.ok(result.error, JSON.stringify(result));
+    }
+  }
+});
