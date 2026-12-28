@@ -7,9 +7,10 @@ import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:chil
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
 import type { CompletionItem, Hover, SignatureHelp, TextEdit } from "vscode-languageserver/node";
+import { compilerUriKey } from "../src/encoding.js";
 import { PositionMap } from "../src/positions.js";
 import { CompilerClient, CompilerProtocolError } from "../src/compiler-client.js";
 type Message = { id?:number; method?:string; result?:unknown; error?:{message:string;code?:number}; params?:unknown };
@@ -1302,11 +1303,14 @@ test("outside callers follow a transitive import through an unsaved overlay", {s
 });
 
 
+// A file URL that is absolute on this system: Windows needs the drive.
+const rootUri = (name: string) => pathToFileURL(path.resolve(path.sep, name)).href;
+
 test("outside callers discard a late answer, retain unknowns and invalidate only reachable edges", async t => {
   t.mock.timers.enable({apis:["setTimeout"]});
-  const root = {uri:"file:///a.ab", text:'import "b.ab"', version:1, symbols:[], diagnostics:[], occurrences:[],
-    imports:[{uri:"file:///b.ab", source:"b.ab", alias:""}]};
-  const overlays = new Map([["/a.ab", root]]);
+  const root = {uri:rootUri("a.ab"), text:'import "b.ab"', version:1, symbols:[], diagnostics:[], occurrences:[],
+    imports:[{uri:rootUri("b.ab"), source:"b.ab", alias:""}]};
+  const overlays = new Map([[compilerUriKey(root.uri), root]]);
   const snapshot: CompilerWorkspaceSnapshot = {analysisMode:"graph-v2", revision:"a", complete:true,
     documents:[{...root, syntaxOnly:true}]};
   const fresh = {...snapshot,documents:[root]};
@@ -1334,22 +1338,22 @@ test("outside callers discard a late answer, retain unknowns and invalidate only
   assert.equal(starts,0);
   t.mock.timers.tick(1);
   await waiting;
-  checks.invalidate("file:///b.ab");
+  checks.invalidate(rootUri("b.ab"));
   release(fresh);
   await refresh();
   assert.equal(published,0);
   await refresh();
-  checks.invalidate("file:///other.ab");
+  checks.invalidate(rootUri("other.ab"));
   await refresh();
   assert.equal(published,1);
-  checks.invalidate("file:///b.ab");
+  checks.invalidate(rootUri("b.ab"));
   await refresh();
   assert.equal(published,2);
 });
 
 test("outside callers run newest first, one per quiet period, and stop on edit", async t => {
   t.mock.timers.enable({apis:["setTimeout"]});
-  const files = [1,2,3,4,5].map(i => ({uri:"file:///"+i+".ab",text:'import "b.ab"',version:1,
+  const files = [1,2,3,4,5].map(i => ({uri:rootUri(i+".ab"),text:'import "b.ab"',version:1,
     symbols:[], diagnostics:[], occurrences:[], syntaxOnly:true}));
   const order: string[] = [];
   const checks = new OutsideChecks(() => ({
@@ -1361,13 +1365,13 @@ test("outside callers run newest first, one per quiet period, and stop on edit",
     },
   }), {workspaceRoots:[],clientName:"test",clientVersion:"1"}, () => assert.fail(), assert.fail);
   checks.schedule({revision:"a",analysisMode:"graph-v2",documents:files},
-    new Map(files.map(file => [file.uri.slice(7),file])));
+    new Map(files.map(file => [compilerUriKey(file.uri),file])));
   t.mock.timers.tick(1000);
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(order,["/5.ab"]);
+  assert.deepEqual(order,[fileURLToPath(rootUri("5.ab"))]);
   t.mock.timers.tick(1000);
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(order,["/5.ab","/4.ab"]);
+  assert.deepEqual(order,[fileURLToPath(rootUri("5.ab")),fileURLToPath(rootUri("4.ab"))]);
   checks.invalidate();
   t.mock.timers.tick(2000);
   assert.equal(order.length,2);
@@ -1441,10 +1445,10 @@ test("the next root waits for worker close and another idle second", async t => 
     async open() {}, terminate() { return closing; },
     async analyze() { return {revision:"r",documents:[],complete:false}; },
   }), {workspaceRoots:[],clientName:"test",clientVersion:"1"}, () => assert.fail(), assert.fail);
-  const files = [1,2].map(i => ({uri:"file:///"+i+".ab",text:'import "b.ab"',version:1,
+  const files = [1,2].map(i => ({uri:rootUri(i+".ab"),text:'import "b.ab"',version:1,
     symbols:[], diagnostics:[], occurrences:[], syntaxOnly:true}));
   checks.schedule({revision:"r",analysisMode:"graph-v2",documents:files},
-    new Map(files.map(file => [file.uri.slice(7),file])));
+    new Map(files.map(file => [compilerUriKey(file.uri),file])));
   const advance = async (ms:number) => {
     t.mock.timers.tick(ms);
     await new Promise(resolve => setImmediate(resolve));

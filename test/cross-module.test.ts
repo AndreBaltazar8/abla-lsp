@@ -167,10 +167,18 @@ test("label: overloads, unrelated function, default and shadowed name in an unsa
 });
 
 test("closed: enum cases and members reached only from a side file", {skip}, async context => {
-  const lib = method + "enum Tone { Low, High }\n";
-  const caller = 'import "lib.ab"\nfun main: int = Tile(2).scale() + Tone.Low.value\n';
+  // The oldest supported compiler has no enums; it still renames the member.
+  const probe = await fs.mkdtemp(path.join(os.tmpdir(), "abla-enum-"));
+  await fs.writeFile(path.join(probe,"enum.ab"),"enum Tone { Low, High }\nfun main: int = Tone.Low.value\n");
+  const enums = spawnSync(compiler!, ["--emit-llvm", "enum.ab"], {cwd:probe, stdio:"ignore"}).status === 0;
+  await fs.rm(probe,{recursive:true,force:true});
+  assert.ok(enums || !process.env.ABLA_COMPILER_GRAPH, "a graph compiler has enums");
+  const lib = method + (enums ? "enum Tone { Low, High }\n" : "");
+  const caller = 'import "lib.ab"\nfun main: int = Tile(2).scale()' + (enums ? " + Tone.Low.value" : "") + "\n";
   const {root, renameAt} = await labels(context,lib,caller);
-  for (const [needle, name] of [["Tone { Low","Low"],["fun scale","scale"]] as const) {
+  const targets: Array<[string,string]> = [["fun scale","scale"]];
+  if (enums) targets.unshift(["Tone { Low","Low"]);
+  for (const [needle, name] of targets) {
     const reply = await renameAt(needle,"changed");
     const result = await applyAndBuild(root,reply,{"lib.ab":lib,"caller.ab":caller});
     assert.equal(result,caller.replace(name,"changed"));
