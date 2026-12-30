@@ -9,6 +9,28 @@ test("maps UTF-8 compiler offsets to UTF-16 offsets", () => {
   assert.deepEqual(offsets.range({ start: 6, end: 7 }), { start: 3, end: 4 });
 });
 
+test("maps a text with only ASCII characters to itself", () => {
+  const offsets = new Utf8OffsetMap("fun a\n");
+  for (const at of [0, 1, 5, 6]) {
+    assert.equal(offsets.offset(at), at);
+    assert.equal(offsets.byteOffset(at), at);
+  }
+  for (const [asked, found] of [[-1, 0], [1.5, 0], [7, 6], [100, 6]] as const) {
+    assert.equal(offsets.offset(asked), found);
+    assert.equal(offsets.byteOffset(asked), found);
+  }
+  assert.equal(new Utf8OffsetMap("").offset(3), 0);
+});
+
+test("maps a text whose only non-ASCII character is its last", () => {
+  const accent = new Utf8OffsetMap("fun a // é");
+  assert.deepEqual([8, 9, 10, 11].map(at => accent.offset(at)), [8, 9, 9, 10]);
+  assert.deepEqual([8, 9, 10, 50].map(at => accent.byteOffset(at)), [8, 9, 11, 11]);
+  const emoji = new Utf8OffsetMap("ab😀");
+  assert.deepEqual([2, 3, 5, 6, 50].map(at => emoji.offset(at)), [2, 2, 2, 4, 4]);
+  assert.deepEqual([2, 3, 4, 50].map(at => emoji.byteOffset(at)), [2, 2, 6, 6]);
+});
+
 test("normalizes every compiler source range", () => {
   const text = "// café\nfun greet: int = 1\n";
   const snapshot = normalizeCompilerSnapshot({

@@ -7,9 +7,15 @@ import type { AblaDiagnostic, OffsetRange } from "./model.js";
 export class Utf8OffsetMap {
   readonly #offsets: readonly number[];
   readonly #bytes: readonly number[];
+  // The length of a text with only ASCII characters, where both offsets are the same and no table is built.
+  readonly #ascii: number | undefined;
 
   constructor(text: string) {
     const byteLength = Buffer.byteLength(text, "utf8");
+    if (byteLength === text.length) {
+      this.#ascii = byteLength; this.#offsets = []; this.#bytes = [];
+      return;
+    }
     const offsets = new Array<number>(byteLength + 1).fill(0);
     let byteOffset = 0;
     let utf16Offset = 0;
@@ -39,11 +45,13 @@ export class Utf8OffsetMap {
 
   offset(byteOffset: number): number {
     if (!Number.isInteger(byteOffset) || byteOffset <= 0) return 0;
+    if (this.#ascii !== undefined) return Math.min(byteOffset, this.#ascii);
     return this.#offsets[Math.min(byteOffset, this.#offsets.length - 1)] ?? 0;
   }
 
   byteOffset(utf16Offset: number): number {
     if (!Number.isInteger(utf16Offset) || utf16Offset <= 0) return 0;
+    if (this.#ascii !== undefined) return Math.min(utf16Offset, this.#ascii);
     return this.#bytes[Math.min(utf16Offset, this.#bytes.length - 1)] ?? 0;
   }
 
