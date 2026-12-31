@@ -1060,7 +1060,7 @@ test("real compiler saves merge ownership with semantic warnings and clear on ed
       client.notify("textDocument/didSave", { textDocument: { uri } });
       const errors = (await merged).diagnostics.filter(d => d.code === "E_OWNERSHIP");
       assert.equal(errors.length, 1);
-      assert.match(errors[0]!.message, /^(?:ownership\.use-after-move:item|In `main`, `item` is used after it was moved\.)/);
+      assert.match(errors[0]!.message, /^(?:(?:error\[E_OWNERSHIP\]: )?ownership\.use-after-move:item|In `main`, `item` is used after it was moved\.)/);
       assert.deepEqual(errors[0]!.range.start, { line: 6, character: 4 });
       assert.deepEqual(errors[0]!.relatedInformation?.[0]?.location.range.start, { line: 5, character: 16 });
     }
