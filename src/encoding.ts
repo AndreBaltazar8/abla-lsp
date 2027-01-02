@@ -1,5 +1,5 @@
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { CompilerWorkspaceSnapshot, CompilerWireSnapshot, CompilerPendingDiagnostic } from "./compiler-protocol.js";
 import type { AblaDiagnostic, OffsetRange } from "./model.js";
 
@@ -124,8 +124,14 @@ export function normalizePending(
   });
 }
 
-/** Lexical file identity only; never follow filesystem symlinks. */
+/** Lexical file identity only; never follow filesystem symlinks. A Windows drive has one key: VS Code writes `c%3A`, ablac `C:`. */
 export function compilerUriKey(uri: string): string {
-  try { return uri.startsWith("file:") ? path.resolve(fileURLToPath(uri)) : uri; }
+  try { return uri.startsWith("file:") ? path.resolve(fileURLToPath(uri)).replace(/^[a-z]:(?=\\)/u, (drive) => drive.toUpperCase()) : uri; }
+  catch { return uri; }
+}
+
+/** One spelling for a file's URI, to compare and join: editors escape more than Node does (`c%3A`, `%28`). Other URIs stay. */
+export function canonicalUri(uri: string): string {
+  try { return uri.startsWith("file:") ? pathToFileURL(fileURLToPath(uri).replace(/^[a-z]:(?=\\)/u, (drive) => drive.toUpperCase())).href : uri; }
   catch { return uri; }
 }

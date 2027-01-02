@@ -125,6 +125,7 @@ export async function projectCandidates(
     }
   };
   const pending = [project];
+  const open = new Set([...overlays.keys()].map(compilerUriKey));
   while (pending.length) {
     const directory = pending.pop()!;
     const entries = await fs.readdir(directory, { withFileTypes: true });
@@ -135,7 +136,7 @@ export async function projectCandidates(
       const uri = pathToFileURL(file).href;
       if (!ownedSource(uri, [project]) || ignoredDirectories.has(entry.name)) continue;
       if (entry.isDirectory()) pending.push(file);
-      if (entry.isFile() && file.endsWith(".ab") && !overlays.has(uri)) files.push(file);
+      if (entry.isFile() && file.endsWith(".ab") && !open.has(compilerUriKey(uri))) files.push(file);
     }
     for (let i = 0; i < files.length; i += 16) {
       signal.throwIfAborted();

@@ -1,5 +1,6 @@
 import { bindArgumentLabels } from "./argument-labels.js";
 import path from "node:path";
+import { compilerUriKey } from "./encoding.js";
 import type { Position, TextEdit, WorkspaceEdit } from "vscode-languageserver/node";
 import type { AblaOccurrence, AblaSymbol, Analyzer, DocumentAnalysis } from "./model.js";
 import { PositionMap } from "./positions.js";
@@ -36,6 +37,7 @@ export class WorkspaceIndex {
     return this.#bound ??= bindArgumentLabels(this.documents().filter(d => d.authority === "compiler"));
   }
 
+  /** By compilerUriKey: the compiler, the disk scan and the editor spell a Windows drive differently. */
   readonly #documents = new Map<string, DocumentAnalysis>();
 
   constructor(analyzer: Analyzer) {
@@ -50,16 +52,16 @@ export class WorkspaceIndex {
 
   upsertAnalysis(analysis: DocumentAnalysis): void {
     this.#bound = undefined;
-    this.#documents.set(analysis.uri, analysis);
+    this.#documents.set(compilerUriKey(analysis.uri), analysis);
   }
 
   remove(uri: string): void {
     this.#bound = undefined;
-    this.#documents.delete(uri);
+    this.#documents.delete(compilerUriKey(uri));
   }
 
   document(uri: string): DocumentAnalysis | undefined {
-    return this.#documents.get(uri);
+    return this.#documents.get(compilerUriKey(uri));
   }
 
   documents(): readonly DocumentAnalysis[] {
@@ -98,7 +100,7 @@ export class WorkspaceIndex {
   }
 
   containingSymbol(uri: string, range: { readonly start: number; readonly end: number }): ResolvedSymbol | undefined {
-    const analysis = this.#documents.get(uri);
+    const analysis = this.#documents.get(compilerUriKey(uri));
     if (analysis === undefined) return undefined;
     let found: AblaSymbol | undefined;
     for (const symbol of analysis.symbols) {
@@ -110,7 +112,7 @@ export class WorkspaceIndex {
   }
 
   resolve(uri: string, position: Position): ResolvedSymbol | undefined {
-    const analysis = this.#documents.get(uri);
+    const analysis = this.#documents.get(compilerUriKey(uri));
     if (analysis === undefined) return undefined;
     const offset = new PositionMap(analysis.text).offset(position);
     const occurrence = identifierAt(analysis, offset);
@@ -205,7 +207,7 @@ export class WorkspaceIndex {
     }
     const changes: Record<string, TextEdit[]> = {};
     for (const [uri, occurrences] of this.references(resolved)) {
-      const analysis = this.#documents.get(uri);
+      const analysis = this.#documents.get(compilerUriKey(uri));
       if (analysis === undefined) continue;
       const positions = new PositionMap(analysis.text);
       changes[uri] = occurrences.map((occurrence) => ({
@@ -261,7 +263,7 @@ export class WorkspaceIndex {
     const combined = new Map<string, TextEdit[]>();
     for (const { resolved, newName } of planned.values()) {
       for (const [uri, occurrences] of this.references(resolved)) {
-        const analysis = this.#documents.get(uri);
+        const analysis = this.#documents.get(compilerUriKey(uri));
         if (analysis === undefined) continue;
         const positions = new PositionMap(analysis.text);
         const edits = occurrences.map((occurrence) => ({
@@ -303,7 +305,7 @@ export class WorkspaceIndex {
     if (request.symbolIds.length === 0) {
       return { ok: false, reason: "move requires at least one declaration" };
     }
-    const existingTarget = this.#documents.get(request.targetUri);
+    const existingTarget = this.#documents.get(compilerUriKey(request.targetUri));
     if (existingTarget === undefined && request.createTarget !== true) {
       return { ok: false, reason: "the target must be an analyzed Abla document" };
     }
@@ -451,7 +453,7 @@ export class WorkspaceIndex {
       return { ok: false, reason: "move would introduce an import cycle" };
     }
     for (const [uri, importedUris] of imports) {
-      const analysis = this.#documents.get(uri) ??
+      const analysis = this.#documents.get(compilerUriKey(uri)) ??
         (uri === target.uri ? target : undefined);
       if (analysis === undefined) continue;
       const requested = [...importedUris]
@@ -528,13 +530,13 @@ export class WorkspaceIndex {
       (symbol) => symbol.name === occurrence.name && symbol.topLevel,
     );
     if (workspace.length !== 1 || workspace[0] === undefined) return undefined;
-    const declarationAnalysis = this.#documents.get(workspace[0].uri);
+    const declarationAnalysis = this.#documents.get(compilerUriKey(workspace[0].uri));
     if (declarationAnalysis === undefined) return undefined;
     return { symbol: workspace[0], analysis: declarationAnalysis };
   }
 
   #uniquelyResolvable(symbol: AblaSymbol): boolean {
-    const declaration = this.#documents.get(symbol.uri);
+    const declaration = this.#documents.get(compilerUriKey(symbol.uri));
     if (declaration?.authority === "compiler") return true;
     if (!symbol.topLevel) {
       const owner = symbol.containerId;
@@ -554,8 +556,8 @@ export class WorkspaceIndex {
   #sameNamespace(left: AblaSymbol, right: AblaSymbol): boolean {
     if (left.topLevel || right.topLevel) {
       if (!left.topLevel || !right.topLevel) return false;
-      const leftAnalysis = this.#documents.get(left.uri);
-      const rightAnalysis = this.#documents.get(right.uri);
+      const leftAnalysis = this.#documents.get(compilerUriKey(left.uri));
+      const rightAnalysis = this.#documents.get(compilerUriKey(right.uri));
       if (leftAnalysis?.authority === "compiler" &&
         rightAnalysis?.authority === "compiler") {
         return this.#componentUris(left.uri).has(right.uri);

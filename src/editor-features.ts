@@ -1,6 +1,7 @@
 import type { FoldingRange, TextEdit } from "vscode-languageserver/node";
 import type { AblaSymbol, DocumentAnalysis } from "./model.js";
 import { posix as pathPosix } from "node:path";
+import { canonicalUri } from "./encoding.js";
 import { PositionMap } from "./positions.js";
 import { opaqueEnd } from "./source.js";
 
@@ -480,8 +481,9 @@ export interface FileRename { readonly oldUri: string; readonly newUri: string }
  */
 export function importRenameEdits(
   files: readonly { readonly uri: string; readonly text: string }[],
-  renames: readonly FileRename[],
+  requestedRenames: readonly FileRename[],
 ): Map<string, TextEdit[]> {
+  const renames = requestedRenames.map((rename) => ({ oldUri: canonicalUri(rename.oldUri), newUri: canonicalUri(rename.newUri) }));
   const moved = (uri: string): string => {
     for (const rename of renames) {
       if (uri === rename.oldUri) return rename.newUri;
@@ -502,16 +504,17 @@ export function importRenameEdits(
   const importPattern = /^(\s*import\s+(?:contract\s+)?")([^"\r\n]+)"/gmu;
   for (const file of files) {
     const positions = new PositionMap(file.text);
-    const newLocation = moved(file.uri);
+    const location = canonicalUri(file.uri);
+    const newLocation = moved(location);
     for (const match of file.text.matchAll(importPattern)) {
       const requested = match[2];
       const matchOffset = match.index;
       if (requested === undefined || matchOffset === undefined || match[1] === undefined) continue;
       if (requested.startsWith("abla/") || /^[a-z][a-z0-9+.-]*:/u.test(requested)) continue;
       let target: string;
-      try { target = new URL(requested, file.uri).href; } catch { continue; }
+      try { target = canonicalUri(new URL(requested, location).href); } catch { continue; }
       const movedTarget = moved(target);
-      if (movedTarget === target && newLocation === file.uri) continue;
+      if (movedTarget === target && newLocation === location) continue;
       const rewritten = relative(newLocation, movedTarget);
       if (rewritten === requested) continue;
       const start = matchOffset + match[1].length;

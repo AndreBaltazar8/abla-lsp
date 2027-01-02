@@ -31,7 +31,7 @@ function gdbHasDap(): boolean {
 }
 
 // The directory and the name without `.ab` of a path (either separator).
-function directoryOf(file: string): string {
+export function directoryOf(file: string): string {
   const slash = Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\"));
   return slash > 0 ? file.slice(0, slash) : ".";
 }
@@ -132,7 +132,7 @@ export class AblaDebugConfigurationProvider implements vscode.DebugConfiguration
     const cwd = typeof configuration.cwd === "string" ? configuration.cwd
       : folder?.uri.fsPath ?? directoryOf(program);
     const executable = typeof configuration.output === "string" ? configuration.output
-      : `${cwd}/build/debug/${stemOf(program)}`;
+      : `${cwd}/build/debug/${stemOf(program)}${process.platform === "win32" ? ".exe" : ""}`;
     const target = program.endsWith(".ab") ? [program] : ["--project", program];
     const status = await build(compiler, ["build", ...target, "-o", executable, "-g", "--fast"], cwd);
     if (status !== 0) {

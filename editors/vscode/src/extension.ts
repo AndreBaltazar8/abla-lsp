@@ -8,7 +8,7 @@ import {
   type ServerOptions,
 } from "vscode-languageclient/node";
 import { keepOwnCommands } from "./commands";
-import { registerDebugging } from "./debug";
+import { directoryOf, registerDebugging } from "./debug";
 import { toolPath } from "./executables";
 
 let client: LanguageClient | undefined;
@@ -444,7 +444,7 @@ async function runTest(uri: string): Promise<void> {
     folder ?? vscode.TaskScope.Workspace,
     `test ${file.path.slice(file.path.lastIndexOf("/") + 1)}`,
     "Abla",
-    new vscode.ProcessExecution(compiler, ["test", file.fsPath], { cwd: folder?.uri.fsPath ?? file.fsPath.slice(0, file.fsPath.lastIndexOf("/")) }),
+    new vscode.ProcessExecution(compiler, ["test", file.fsPath], { cwd: folder?.uri.fsPath ?? directoryOf(file.fsPath) }),
   );
   task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, clear: true };
   await vscode.tasks.executeTask(task);

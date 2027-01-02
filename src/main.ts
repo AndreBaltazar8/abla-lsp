@@ -709,9 +709,10 @@ function scheduleCompilerRestart(error: Error): void {
 }
 
 function clearCompilerFacts(keep: ReadonlySet<string>): void {
+  const kept = new Set([...keep].map(compilerUriKey));
   if (!compilerSnapshot) publishProjectIssues();
   for (const uri of compilerUris) {
-    if (keep.has(uri)) continue;
+    if (kept.has(compilerUriKey(uri))) continue;
     const previous = index.document(uri);
     if (previous?.authority !== "compiler") continue;
     const open = documents.get(uri);
